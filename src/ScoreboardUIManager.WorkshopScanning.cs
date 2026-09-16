@@ -6,149 +6,104 @@ namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager
     {
-        // Workshop Preset Scanning
+        // Workshop preset packs: every sibling folder of this mod's install folder is a subscribed
+        // workshop item, and any sub-folder of one that holds a ScoreboardPresets.json is a pack.
+        // Its presets are appended to the in-memory list tagged with the pack name (they are never
+        // written to the user's own presets file), and its logos are copied into the logo folder.
         private void ScanWorkshopForPresets()
         {
             try
             {
-                // Get workshop content folder - use the mod's assembly location
                 string modDllPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
                 string thisModFolder = Path.GetDirectoryName(modDllPath);
-                string workshopContentFolder = Path.GetDirectoryName(thisModFolder); // Parent of our mod folder
-                
-                Debug.Log($"[Scoreboard] Mod DLL at: {modDllPath}");
-                Debug.Log($"[Scoreboard] Looking for workshop mods at: {workshopContentFolder}");
-                
-                if (!Directory.Exists(workshopContentFolder))
+                string workshopContentFolder = Path.GetDirectoryName(thisModFolder);
+
+                if (string.IsNullOrEmpty(workshopContentFolder) || !Directory.Exists(workshopContentFolder))
                 {
                     Debug.Log("[Scoreboard] Workshop content folder not found, skipping preset scan");
                     return;
                 }
-                
+
                 int presetsFound = 0;
                 int logosFound = 0;
-                
-                // Scan all workshop mod folders
-                var workshopModFolders = Directory.GetDirectories(workshopContentFolder);
-                Debug.Log($"[Scoreboard] Found {workshopModFolders.Length} workshop folders");
-                
-                foreach (var modFolder in workshopModFolders)
+
+                foreach (var modFolder in Directory.GetDirectories(workshopContentFolder))
                 {
                     // Skip our own mod folder
                     string modFolderName = Path.GetFileName(modFolder);
-                    if (modFolderName == "3608332960")
+                    if (modFolderName == "3608332960") continue;
+
+                    foreach (var packFolder in Directory.GetDirectories(modFolder))
                     {
-                        Debug.Log($"[Scoreboard] Skipping own mod folder: {modFolder}");
-                        continue;
-                    }
-                    
-                    Debug.Log($"[Scoreboard] Checking mod folder: {modFolder}");
-                    
-                    // Look for preset pack folders inside each mod folder
-                    if (Directory.Exists(modFolder))
-                    {
-                        var packFolders = Directory.GetDirectories(modFolder);
-                        foreach (var packFolder in packFolders)
+                        string packName = Path.GetFileName(packFolder);
+                        string presetFile = Path.Combine(packFolder, "ScoreboardPresets.json");
+
+                        if (File.Exists(presetFile))
                         {
-                            string packName = Path.GetFileName(packFolder);
-                            string presetFile = Path.Combine(packFolder, "ScoreboardPresets.json");
-                            
-                            Debug.Log($"[Scoreboard] Checking pack: {packName} at {presetFile}");
-                            
-                            if (File.Exists(presetFile))
+                            try
                             {
-                                try
+                                var workshopPresets = ParsePresetsJson(File.ReadAllText(presetFile));
+
+                                foreach (var preset in workshopPresets.teamPresets)
                                 {
-                                    string json = File.ReadAllText(presetFile);
-                                    var workshopPresets = new PresetsConfig();
-                                    
-                                    // Parse team presets
-                                    int presetsStart = json.IndexOf("\"teamPresets\": [");
-                                    if (presetsStart >= 0)
-                                    {
-                                        presetsStart = json.IndexOf('[', presetsStart);
-                                        int presetsEnd = FindMatchingBracket(json, presetsStart);
-                                        if (presetsEnd > presetsStart)
-                                        {
-                                            ParsePresets(json.Substring(presetsStart, presetsEnd - presetsStart + 1), workshopPresets.teamPresets);
-                                        }
-                                    }
-                                    
-                                    // Parse size presets
-                                    int sizePresetsStart = json.IndexOf("\"sizePresets\": [");
-                                    if (sizePresetsStart >= 0)
-                                    {
-                                        sizePresetsStart = json.IndexOf('[', sizePresetsStart);
-                                        int sizePresetsEnd = FindMatchingBracket(json, sizePresetsStart);
-                                        if (sizePresetsEnd > sizePresetsStart)
-                                        {
-                                            ParseSizePresets(json.Substring(sizePresetsStart, sizePresetsEnd - sizePresetsStart + 1), workshopPresets.sizePresets);
-                                        }
-                                    }
-                                    
-                                    // Add workshop presets to our config with pack name
-                                    foreach (var preset in workshopPresets.teamPresets)
-                                    {
-                                        preset.packName = packName;
-                                        _presetsConfig.teamPresets.Add(preset);
-                                        presetsFound++;
-                                    }
-                                    
-                                    foreach (var preset in workshopPresets.sizePresets)
-                                    {
-                                        preset.packName = packName;
-                                        _presetsConfig.sizePresets.Add(preset);
-                                        presetsFound++;
-                                    }
-                                    
-                                    Debug.Log($"[Scoreboard] Loaded presets from workshop pack: {packName}");
+                                    preset.packName = packName;
+                                    _presetsConfig.teamPresets.Add(preset);
+                                    presetsFound++;
                                 }
-                                catch (Exception e)
+
+                                foreach (var preset in workshopPresets.sizePresets)
                                 {
-                                    Debug.LogWarning($"[Scoreboard] Failed to load workshop preset from {packFolder}: {e.Message}");
+                                    preset.packName = packName;
+                                    _presetsConfig.sizePresets.Add(preset);
+                                    presetsFound++;
+                                }
+
+                                Debug.Log("[Scoreboard] Loaded presets from workshop pack: " + packName);
+                            }
+                            catch (Exception e)
+                            {
+                                Debug.LogWarning("[Scoreboard] Failed to load workshop preset from " + packFolder + ": " + e.Message);
+                            }
+                        }
+
+                        // Copy logo files from the pack into our scorebuglogos folder
+                        string packLogosFolder = Path.Combine(packFolder, "scorebuglogos");
+                        if (Directory.Exists(packLogosFolder))
+                        {
+                            try
+                            {
+                                string targetLogosFolder = ScoreboardPaths.LogosDir;
+                                Directory.CreateDirectory(targetLogosFolder);
+
+                                foreach (var logoFile in Directory.GetFiles(packLogosFolder, "*.png"))
+                                {
+                                    string fileName = Path.GetFileName(logoFile);
+                                    string targetPath = Path.Combine(targetLogosFolder, fileName);
+
+                                    // Only copy if missing or the pack's copy is newer
+                                    if (!File.Exists(targetPath) || File.GetLastWriteTime(logoFile) > File.GetLastWriteTime(targetPath))
+                                    {
+                                        File.Copy(logoFile, targetPath, true);
+                                        logosFound++;
+                                    }
                                 }
                             }
-                            
-                            // Copy logo files from workshop pack to our scorebuglogos folder
-                            string packLogosFolder = Path.Combine(packFolder, "scorebuglogos");
-                            if (Directory.Exists(packLogosFolder))
+                            catch (Exception e)
                             {
-                                try
-                                {
-                                    string targetLogosFolder = ScoreboardPaths.LogosDir;
-                                    Directory.CreateDirectory(targetLogosFolder);
-                                    
-                                    var logoFiles = Directory.GetFiles(packLogosFolder, "*.png");
-                                    foreach (var logoFile in logoFiles)
-                                    {
-                                        string fileName = Path.GetFileName(logoFile);
-                                        string targetPath = Path.Combine(targetLogosFolder, fileName);
-                                        
-                                        // Only copy if doesn't exist or is newer
-                                        if (!File.Exists(targetPath) || File.GetLastWriteTime(logoFile) > File.GetLastWriteTime(targetPath))
-                                        {
-                                            File.Copy(logoFile, targetPath, true);
-                                            logosFound++;
-                                        }
-                                    }
-                                }
-                                catch (Exception e)
-                                {
-                                    Debug.LogWarning($"[Scoreboard] Failed to copy logos from {packFolder}: {e.Message}");
-                                }
+                                Debug.LogWarning("[Scoreboard] Failed to copy logos from " + packFolder + ": " + e.Message);
                             }
                         }
                     }
                 }
-                
+
                 if (presetsFound > 0 || logosFound > 0)
                 {
-                    Debug.Log($"[Scoreboard] Workshop scan complete: {presetsFound} presets, {logosFound} logos");
+                    Debug.Log("[Scoreboard] Workshop scan complete: " + presetsFound + " presets, " + logosFound + " logos");
                 }
             }
             catch (Exception e)
             {
-                Debug.LogError($"[Scoreboard] Workshop scanning failed: {e}");
+                Debug.LogError("[Scoreboard] Workshop scanning failed: " + e);
             }
         }
     }

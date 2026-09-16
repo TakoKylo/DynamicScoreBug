@@ -56,8 +56,10 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
                 // Patch chat for /scoreboard command and message monitoring
                 PatchChatCommands();
 
-                // Register with ModMenuHub for unified "Modifications" button
-                RegisterWithModMenuHub();
+                // SCOREBUG button in the main and pause menus (replaces the shared ModMenuHub).
+                var menuButton = _host.AddComponent<CustomScoreboard.UI.ScorebugMenuButton>();
+                menuButton.SetUIManager(uiManager);
+                Debug.Log("[Scoreboard] Menu button added.");
 
                 // Suppress native scorebug show calls while custom scoreboard is enabled.
                 PatchNativeScorebugSuppression();
@@ -85,14 +87,6 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
     {
         IsModEnabled = false;
         
-        // Unregister from ModMenuHub
-        try
-        {
-            PonceMods.Shared.ModMenuHub.UnregisterMod("Scoreboard");
-            PonceMods.Shared.ModMenuHub.Cleanup("Scoreboard");
-        }
-        catch { }
-
         // Unregister stats network handlers so they don't fire against a destroyed scoreboard
         // after the mod is disabled (they capture the scoreboard instance).
         try
@@ -130,55 +124,6 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
             Debug.LogError("[Scoreboard] Failed to patch chat commands: " + e);
         }
     }
-
-    private void RegisterWithModMenuHub()
-    {
-        try
-        {
-            // Register our button entry with ModMenuHub
-            PonceMods.Shared.ModMenuHub.RegisterMod(
-                "Scoreboard",
-                "SCOREBUG",
-                OnScoreboardButtonClicked,
-                30 // Priority - lower = higher in list
-            );
-            
-            // Initialize ModMenuHub (first mod to call this becomes owner)
-            PonceMods.Shared.ModMenuHub.Initialize("Scoreboard");
-            
-            Debug.Log("[Scoreboard] Registered with ModMenuHub");
-        }
-        catch (Exception e)
-        {
-            Debug.LogError("[Scoreboard] ModMenuHub registration failed: " + e);
-        }
-    }
-
-
-    
-    private static void OnScoreboardButtonClicked()
-    {
-        try
-        {
-            Debug.Log("[Scoreboard] Scoreboard Settings button clicked");
-            
-            var uiManager = UnityEngine.Object.FindFirstObjectByType<CustomScoreboard.UI.ScoreboardUIManager>();
-            if (uiManager != null)
-            {
-                uiManager.ToggleUI();
-                Debug.Log("[Scoreboard] Toggled scoreboard settings UI");
-            }
-            else
-            {
-                Debug.LogError("[Scoreboard] ScoreboardUIManager not found!");
-            }
-        }
-        catch (Exception e)
-        {
-            Debug.LogError($"[Scoreboard] Failed to open scoreboard settings: {e}");
-        }
-    }
-
 
     private void TryPatchChatSend()
     {

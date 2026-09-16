@@ -1,197 +1,80 @@
+// ScoreboardUIManager.cs - the config panel shell: open/close, cursor and input ownership,
+// header, tabs, footer. The tab contents live in the *Tab.cs partials, the row builders in
+// Controls.cs and the search filter in Search.cs.
+//
+// The panel used to be reached through the shared PonceMods ModMenuHub, which owned the cursor
+// and the game's mouse-required flag on every mod's behalf. It is opened from the SCOREBUG menu
+// button now (ScorebugMenuButton) and owns both itself, the same way MaxPractice and
+// CompetitiveAdjustments do: snapshot the cursor on open, ask the game to recompute the mouse
+// requirement on close, hold the flag while open so the skater does not eat keystrokes.
+
 using System;
 using System.Collections.Generic;
-using System.Linq;
+using System.IO;
 using System.Reflection;
 using UnityEngine;
 using UnityEngine.UIElements;
-using System.IO;
 using UITK = UnityEngine.UIElements;
 
 namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager : MonoBehaviour
     {
-        private VisualElement _configPanel;
-        private VisualElement _overlayBackground;
-        private UIDocument _uiDocument;
-        private bool _isUIVisible = false;
+        // ---- model ----
         private CustomBroadcastScoreboard _scoreboardReference;
         private ScoreboardConfig _config;
         private PresetsConfig _presetsConfig;
-        private bool _inputsWereDisabled = false;
-        
-        // Menu button hiding
-        private List<UITK.VisualElement> _hiddenMenuElements = new List<UITK.VisualElement>();
-        private static FieldInfo _fiMainSettings;
-        private static FieldInfo _fiPauseSettings;
-        
-        // Preset row management
-        private class PresetRow 
-        { 
-            public UITK.TextField nameField; 
-            public UITK.VisualElement row; 
-            public int presetIndex;
-            public bool isBluePreset;
-        }
-        private readonly List<PresetRow> _presetRows = new List<PresetRow>();
-        private UITK.VisualElement _presetRowsRoot;
-        
-        // Size preset row management
-        private class SizePresetRow 
-        { 
-            public UITK.TextField nameField; 
-            public UITK.VisualElement row; 
-            public int presetIndex;
-        }
-        private readonly List<SizePresetRow> _sizePresetRows = new List<SizePresetRow>();
-        private UITK.VisualElement _sizePresetRowsRoot;
-        
-        // Scroll view for preserving position
-        private ScrollView _mainScrollView;
-        private UITK.VisualElement _teamPresetsContainer;
-        private UITK.VisualElement _sizePresetsContainer;
 
-        // Search/filter: a persistent box above the scroll view that hides rows on
-        // the active tab whose label does not contain the query (matches CompAdjust).
+        // ---- panel elements ----
+        private UITK.VisualElement _backdrop;
+        private UITK.VisualElement _panel;
+        private UITK.ScrollView _scrollView;
+        private UITK.VisualElement _generalContent, _presetsContent, _advancedContent, _testsContent;
+        private UITK.Button _tabGeneral, _tabPresets, _tabAdvanced, _tabTests;
         private UITK.TextField _searchField;
         private string _searchQuery = "";
+        private UITK.Button _resetBtn;
+        private bool _resetArmed;
+        private IVisualElementScheduledItem _resetDisarmTimer;
 
-        // PoncePlayerInput styling constants for better readability
-        private static readonly Color32 TextFieldBg = new Color32(57, 57, 57, 255);
-        private static readonly Color32 RowBg = new Color32(61, 61, 61, 255);
-        private static readonly Color32 ButtonBg = new Color32(57, 57, 57, 255);
-        private static readonly Color32 PanelBg = new Color32(48, 48, 47, 255);
-        private static readonly Color32 TabActiveBg = new Color32(80, 80, 80, 255);
-        private static readonly Color32 TabInactiveBg = new Color32(66, 66, 66, 255);
-        private static readonly Color P_White = new Color(0.93f, 0.93f, 0.93f, 1f);
-        private static readonly Color BtnBrightGray = (Color)RowBg;
-        private static Font _uiTextFont;
-        
-        // Tab system
         private enum ScoreboardTab { General, Presets, Advanced, Tests }
         private ScoreboardTab _activeTab = ScoreboardTab.General;
-        private UITK.Button _tabGeneral, _tabPresets, _tabAdvanced, _tabTests;
-        private UITK.VisualElement _generalContent, _presetsContent, _advancedContent, _testsContent;
 
-        private static Font GetUIFont()
+        // Authoritative open/closed state, deliberately not derived from the element's display.
+        private bool _isUIVisible;
+
+        // ---- cursor and input ownership ----
+        private bool _savedCursorState;
+        private CursorLockMode _prevLockState = CursorLockMode.None;
+        private bool _prevCursorVisible;
+        private bool _savedMouseRequired;
+        private bool _prevIsMouseRequired;
+        private bool _chatActionsDisabled;
+        private static MethodInfo _checkMouseRequirement;
+        private static bool _checkMouseRequirementResolved;
+
+        private bool _eventsHooked;
+
+        // Pending debounced work, keyed so a slider drag collapses into one save/rebuild.
+        private class PendingAction
         {
-            if (_uiTextFont != null) return _uiTextFont;
-
-            // Try to get the font from the game's PanelSettings (matches base game font exactly)
-            try
-            {
-                var uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-                if (uiManager != null && uiManager.PanelSettings != null)
-                {
-                    var textSettings = uiManager.PanelSettings.textSettings;
-                    if (textSettings != null && textSettings.defaultFontAsset != null)
-                    {
-                        _uiTextFont = textSettings.defaultFontAsset.sourceFontFile;
-                        if (_uiTextFont != null) return _uiTextFont;
-                    }
-                }
-            }
-            catch { }
-
-            // Fallback to Arial
-            try { _uiTextFont = Resources.GetBuiltinResource<Font>("Arial.ttf"); } catch { }
-            if (_uiTextFont == null)
-            {
-                try
-                {
-                    _uiTextFont = Font.CreateDynamicFontFromOSFont(
-                    new[] { "Arial", "Helvetica Neue", "Segoe UI", "Liberation Sans", "Noto Sans" }, 16);
-                }
-                catch { }
-            }
-            return _uiTextFont;
+            public IVisualElementScheduledItem Item;
+            public Action Action;
         }
+        private readonly Dictionary<string, PendingAction> _debounced = new Dictionary<string, PendingAction>();
 
-        private static void ForceUIFont(UITK.VisualElement ve)
-        {
-            var f = GetUIFont(); if (f == null) return;
-            ve.style.unityFont = f;
-        }
-
-        private static void MakeReadable(UITK.TextField tf)
-        {
-            tf.style.color = Color.white;
-            tf.style.unityFont = GetUIFont();
-
-            // make the field itself the swatch #3 color
-            tf.style.backgroundColor = new UITK.StyleColor(TextFieldBg);
-
-            var input = tf.childCount > 0 ? tf.ElementAt(0) : null;
-            if (input != null)
-            {
-                input.style.color = Color.white;
-                input.style.unityFont = GetUIFont();
-                input.style.backgroundColor = new UITK.StyleColor(TextFieldBg);
-            }
-        }
-
-        private static void MakeReadable(UITK.Label l)
-        {
-            l.style.color = Color.white;
-            l.style.unityFont = GetUIFont();
-        }
-
-        // Professional slider styling to match PoncePlayerInput
-        private static void StyleSliderLikeBase(UITK.Slider s)
-        {
-            s.style.height = 26;
-            s.style.marginLeft = 6;
-            s.style.marginRight = 6;
-
-            // Cover legacy, current, and base-slider USS class names - Unity
-            // renames these between versions and only one will match per build.
-            var tracker = s.Q<VisualElement>(className: "unity-base-slider__tracker")
-                       ?? s.Q<VisualElement>(className: "unity-slider__tracker")
-                       ?? s.Q<VisualElement>(className: "unity-tracker");
-            var dragger = s.Q<VisualElement>(className: "unity-base-slider__dragger")
-                       ?? s.Q<VisualElement>(className: "unity-slider__dragger")
-                       ?? s.Q<VisualElement>(className: "unity-dragger");
-            if (tracker != null)
-            {
-                tracker.style.height = 4;
-                tracker.style.marginTop = 11; // vertically center the 4px rail in 26px
-                tracker.style.backgroundColor = new StyleColor(new Color(1f, 1f, 1f, 0.35f));
-                tracker.style.borderTopLeftRadius = 2;
-                tracker.style.borderTopRightRadius = 2;
-                tracker.style.borderBottomLeftRadius = 2;
-                tracker.style.borderBottomRightRadius = 2;
-            }
-            if (dragger != null)
-            {
-                dragger.style.width = 18;
-                dragger.style.height = 18;
-                dragger.style.marginTop = 4; // center on the rail
-                dragger.style.backgroundColor = new StyleColor(Color.white);
-                dragger.style.borderTopLeftRadius = 9;
-                dragger.style.borderTopRightRadius = 9;
-                dragger.style.borderBottomLeftRadius = 9;
-                dragger.style.borderBottomRightRadius = 9;
-            }
-        }
-
-        // Control builder methods moved to ScoreboardUIManager.Controls.cs
-
-        // Event hooks
-        private bool _eventsHooked = false;
+        // ========== LIFECYCLE ==========
 
         private void Start()
         {
-            // Ensure logos folder exists and copy default logos if needed
             EnsureDefaultLogosExist();
-            
-            // Load the current config
+
             _config = LoadScoreboardConfig();
             _presetsConfig = LoadPresetsConfig();
-            
+
             // Scan workshop mods for additional presets
             ScanWorkshopForPresets();
 
-            // Hook events for client connect/disconnect
             HookEvents();
         }
 
@@ -204,11 +87,10 @@ namespace CustomScoreboard.UI
                 EventManager.AddEventListener("Event_OnDisconnected", new Action<Dictionary<string, object>>(OnClientDisconnected));
                 EventManager.AddEventListener("Event_OnMainMenuShow", new Action<Dictionary<string, object>>(OnMainMenuShow));
                 _eventsHooked = true;
-                Debug.Log("[Scoreboard] Event listeners hooked");
             }
             catch (Exception e)
             {
-                Debug.LogWarning($"[Scoreboard] Failed to hook events: {e.Message}");
+                Debug.LogWarning("[Scoreboard] Failed to hook events: " + e.Message);
             }
         }
 
@@ -224,7 +106,7 @@ namespace CustomScoreboard.UI
             }
             catch (Exception e)
             {
-                Debug.LogWarning($"[Scoreboard] UnhookEvents failed: {e.Message}");
+                Debug.LogWarning("[Scoreboard] UnhookEvents failed: " + e.Message);
             }
         }
 
@@ -233,113 +115,80 @@ namespace CustomScoreboard.UI
             try
             {
                 // Reload config when connecting to a server
+                FlushDebounced();
                 _config = LoadScoreboardConfig();
                 _presetsConfig = LoadPresetsConfig();
                 ScanWorkshopForPresets();
+
+                // The rows already on screen captured the PREVIOUS _config instance in their
+                // callbacks, so an edit made after this point would be written into an object
+                // nothing saves and would vanish without a trace. Rebuild them against the
+                // instance we just loaded.
+                if (_isUIVisible) RefreshUI();
             }
             catch (Exception e)
             {
-                Debug.LogWarning($"[Scoreboard] OnClientConnected error: {e.Message}");
+                Debug.LogWarning("[Scoreboard] OnClientConnected error: " + e.Message);
             }
         }
 
         private void OnClientDisconnected(Dictionary<string, object> message)
         {
-            try
-            {
-                // Hide UI when disconnecting
-                if (_isUIVisible)
-                {
-                    HideUI();
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning($"[Scoreboard] OnClientDisconnected HideUI failed: {e.Message}");
-            }
+            try { if (_isUIVisible) HideUI(); }
+            catch (Exception e) { Debug.LogWarning("[Scoreboard] OnClientDisconnected HideUI failed: " + e.Message); }
         }
 
         private void OnMainMenuShow(Dictionary<string, object> message)
         {
-            try
-            {
-                // Hide UI when returning to main menu
-                if (_isUIVisible)
-                {
-                    HideUI();
-                }
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning($"[Scoreboard] OnMainMenuShow HideUI failed: {e.Message}");
-            }
+            try { if (_isUIVisible) HideUI(); }
+            catch (Exception e) { Debug.LogWarning("[Scoreboard] OnMainMenuShow HideUI failed: " + e.Message); }
         }
-        
+
         private void EnsureDefaultLogosExist()
         {
             try
             {
                 string targetLogosFolder = ScoreboardPaths.LogosDir;
                 Directory.CreateDirectory(targetLogosFolder);
-                
+
                 int migratedCount = 0;
                 int copiedCount = 0;
-                
-                // First, try to migrate from old locations
-                string[] oldLogoLocations = ScoreboardPaths.GetLegacyLogosLocations();
-                
-                foreach (string oldLocation in oldLogoLocations)
+
+                // First, migrate from old locations
+                foreach (string oldLocation in ScoreboardPaths.GetLegacyLogosLocations())
                 {
-                    if (Directory.Exists(oldLocation))
+                    if (!Directory.Exists(oldLocation)) continue;
+                    foreach (var logoFile in Directory.GetFiles(oldLocation, "*.png"))
                     {
-                        var logoFiles = Directory.GetFiles(oldLocation, "*.png");
-                        foreach (var logoFile in logoFiles)
-                        {
-                            string fileName = Path.GetFileName(logoFile);
-                            string targetPath = Path.Combine(targetLogosFolder, fileName);
-                            
-                            // Always copy/overwrite to ensure user's old files are preserved
-                            File.Copy(logoFile, targetPath, true);
-                            migratedCount++;
-                        }
+                        string targetPath = Path.Combine(targetLogosFolder, Path.GetFileName(logoFile));
+                        File.Copy(logoFile, targetPath, true);
+                        migratedCount++;
                     }
                 }
-                
                 if (migratedCount > 0)
-                {
-                    Debug.Log($"[Scoreboard] Migrated {migratedCount} logo files from old locations to {targetLogosFolder}");
-                }
-                
-                // Then, copy default logos from DLL directory if needed
-                string dllPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-                string dllDirectory = Path.GetDirectoryName(dllPath);
-                string sourceLogosFolder = Path.Combine(dllDirectory, "scorebuglogos");
-                
+                    Debug.Log("[Scoreboard] Migrated " + migratedCount + " logo files from old locations to " + targetLogosFolder);
+
+                // Then copy default logos from the DLL directory if missing
+                string dllDirectory = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                string sourceLogosFolder = Path.Combine(dllDirectory ?? "", "scorebuglogos");
                 if (Directory.Exists(sourceLogosFolder))
                 {
-                    var logoFiles = Directory.GetFiles(sourceLogosFolder, "*.png");
-                    foreach (var logoFile in logoFiles)
+                    foreach (var logoFile in Directory.GetFiles(sourceLogosFolder, "*.png"))
                     {
-                        string fileName = Path.GetFileName(logoFile);
-                        string targetPath = Path.Combine(targetLogosFolder, fileName);
-                        
-                        // Only copy if doesn't exist
+                        string targetPath = Path.Combine(targetLogosFolder, Path.GetFileName(logoFile));
                         if (!File.Exists(targetPath))
                         {
                             File.Copy(logoFile, targetPath, false);
                             copiedCount++;
                         }
                     }
-                    
                     if (copiedCount > 0)
-                    {
-                        Debug.Log($"[Scoreboard] Copied {copiedCount} default logo files to {targetLogosFolder}");
-                    }
+                        Debug.Log("[Scoreboard] Copied " + copiedCount + " default logo files to " + targetLogosFolder);
                 }
             }
             catch (Exception e)
             {
-                Debug.LogWarning($"[Scoreboard] Failed to ensure default logos exist: {e.Message}");
+                Debug.LogWarning("[Scoreboard] Failed to ensure default logos exist: " + e.Message);
             }
         }
 
@@ -348,41 +197,61 @@ namespace CustomScoreboard.UI
             _scoreboardReference = scoreboard;
         }
 
+        // ========== OPEN / CLOSE ==========
+
+        public bool IsOpen => _isUIVisible;
+
         public void ToggleUI()
         {
-            if (_isUIVisible)
-            {
-                HideUI();
-            }
-            else
-            {
-                ShowUI();
-            }
+            if (_isUIVisible) HideUI();
+            else ShowUI();
         }
 
         private void ShowUI()
         {
             try
             {
-                if (_configPanel == null)
+                // The game swaps its UIDocument root between the menu and the ice, and nothing
+                // parented to the old root survives that. Rebuild when the panel is detached.
+                if (_panel == null || _panel.panel == null)
                 {
+                    TearDownUI();
                     CreateUI();
                 }
+                if (_panel == null) return;
 
-                if (_overlayBackground != null)
+                _prevLockState = UnityEngine.Cursor.lockState;
+                _prevCursorVisible = UnityEngine.Cursor.visible;
+                _savedCursorState = true;
+                UnityEngine.Cursor.lockState = CursorLockMode.None;
+                UnityEngine.Cursor.visible = true;
+
+                SuppressPlayerInput();
+                DisableChatActions();
+
+                try
                 {
-                    _overlayBackground.style.display = DisplayStyle.Flex;
-                    _overlayBackground.pickingMode = PickingMode.Position; // Enable mouse event capture when visible
+                    // Rows are rebuilt on every open so config reloaded elsewhere (a server
+                    // connect, a preset applied) is what the panel shows.
+                    RebuildTabs();
+
+                    _backdrop.style.display = UITK.DisplayStyle.Flex;
+                    _panel.style.display = UITK.DisplayStyle.Flex;
+                    _backdrop.BringToFront();
                     _isUIVisible = true;
-
-                    // Enable mouse cursor
-                    UnityEngine.Cursor.lockState = CursorLockMode.None;
-                    UnityEngine.Cursor.visible = true;
-
-                    // Disable game inputs and block ESC key
-                    DisableGameInputs();
-                    
-                    // Menu buttons are already hidden by hub, no need to hide them again
+                }
+                catch
+                {
+                    // The two calls above already stopped the skater and killed chat. Failing
+                    // here without undoing them would leave the player unable to move or type,
+                    // with no panel on screen to close and _isUIVisible false so neither Update
+                    // nor HideUI would ever hand control back.
+                    _isUIVisible = false;
+                    if (_backdrop != null) _backdrop.style.display = UITK.DisplayStyle.None;
+                    if (_panel != null) _panel.style.display = UITK.DisplayStyle.None;
+                    EnableChatActions();
+                    if (!RestorePlayerInput()) RestoreCursor();
+                    throw;
                 }
             }
             catch (Exception e)
@@ -391,157 +260,204 @@ namespace CustomScoreboard.UI
             }
         }
 
-        private void Update()
-        {
-            // Continuously enforce cursor state while menu is visible
-            if (_isUIVisible && _overlayBackground != null && _overlayBackground.style.display == DisplayStyle.Flex)
-            {
-                // Keep cursor unlocked and visible (game tries to re-lock it)
-                if (UnityEngine.Cursor.lockState != CursorLockMode.None)
-                {
-                    UnityEngine.Cursor.lockState = CursorLockMode.None;
-                }
-                if (!UnityEngine.Cursor.visible)
-                {
-                    UnityEngine.Cursor.visible = true;
-                }
-                
-                // Handle ESC key to fully close panel
-                var kb = UnityEngine.InputSystem.Keyboard.current;
-                if (kb != null && kb.escapeKey.wasPressedThisFrame)
-                {
-                    FullCloseUI();
-                    return;
-                }
-            }
-        }
-        
-        /// <summary>
-        /// Fully close the UI without returning to hub (ESC behavior).
-        /// </summary>
-        private void FullCloseUI()
-        {
-            if (_overlayBackground == null) return;
-            
-            _overlayBackground.style.display = DisplayStyle.None;
-            _overlayBackground.pickingMode = PickingMode.Ignore;
-            _isUIVisible = false;
-            
-            // Re-enable game inputs
-            EnableGameInputs();
-            
-            Debug.Log("[Scoreboard] UI fully closed via ESC");
-            
-            // Use ModMenuHub's FullClose to handle cursor and menu buttons properly
-            try
-            {
-                PonceMods.Shared.ModMenuHub.FullClose();
-            }
-            catch (System.Exception e)
-            {
-                Debug.LogError($"[Scoreboard] Failed to full close: {e}");
-                // Fallback: restore state manually
-                HideMenuButtons(false);
-            }
-        }
-
         private void HideUI()
         {
-            if (_overlayBackground != null)
-            {
-                _overlayBackground.style.display = DisplayStyle.None;
-                _overlayBackground.pickingMode = PickingMode.Ignore; // Disable mouse event capture when hidden
-                _isUIVisible = false;
+            if (!_isUIVisible && (_backdrop == null || _backdrop.style.display == UITK.DisplayStyle.None)) return;
 
-                // Re-enable game inputs
-                EnableGameInputs();
-                
-                // Don't restore menu buttons - hub will manage them
-                // Return to ModMenuHub
-                try
-                {
-                    PonceMods.Shared.ModMenuHub.OpenPanel();
-                }
-                catch (System.Exception e)
-                {
-                    Debug.LogError($"[Scoreboard] Failed to open hub: {e}");
-                    // Fallback: restore state manually
-                    HideMenuButtons(false);
-                }
-            }
-        }
-        
-        private void HideMenuButtons(bool hide)
-        {
-            if (_fiMainSettings == null)
-                _fiMainSettings = typeof(UIMainMenu).GetField("settingsButton", BindingFlags.Instance | BindingFlags.NonPublic);
-            if (_fiPauseSettings == null)
-                _fiPauseSettings = typeof(UIPauseMenu).GetField("settingsButton", BindingFlags.Instance | BindingFlags.NonPublic);
-            
-            if (hide)
-            {
-                _hiddenMenuElements.Clear();
-                
-                // Hide main menu elements
-                var main = MonoBehaviourSingleton<UIMainMenu>.Instance;
-                if (main != null && _fiMainSettings != null)
-                {
-                    var refBtn = _fiMainSettings.GetValue(main) as UITK.Button;
-                    if (refBtn?.parent != null)
-                    {
-                        foreach (var child in refBtn.parent.Children())
-                        {
-                            if (child.style.display != DisplayStyle.None)
-                            {
-                                _hiddenMenuElements.Add(child);
-                                child.style.display = DisplayStyle.None;
-                            }
-                        }
-                    }
-                }
-                
-                // Also hide pause menu elements
-                var pause = MonoBehaviourSingleton<UIPauseMenu>.Instance;
-                if (pause != null && _fiPauseSettings != null)
-                {
-                    var refBtn = _fiPauseSettings.GetValue(pause) as UITK.Button;
-                    if (refBtn?.parent != null)
-                    {
-                        foreach (var child in refBtn.parent.Children())
-                        {
-                            if (child.style.display != DisplayStyle.None)
-                            {
-                                _hiddenMenuElements.Add(child);
-                                child.style.display = DisplayStyle.None;
-                            }
-                        }
-                    }
-                }
-            }
-            else
-            {
-                foreach (var elem in _hiddenMenuElements)
-                {
-                    if (elem != null)
-                        elem.style.display = DisplayStyle.Flex;
-                }
-                _hiddenMenuElements.Clear();
-            }
+            CommitFocusedField();
+            ScorebugTheme.CloseAllPickers();
+            CloseExportDialog();
+            DisarmReset();
+            FlushDebounced();
+
+            if (_backdrop != null) _backdrop.style.display = UITK.DisplayStyle.None;
+            if (_panel != null) _panel.style.display = UITK.DisplayStyle.None;
+            _isUIVisible = false;
+
+            EnableChatActions();
+
+            // When the game recomputes the requirement it also drives the cursor, so replaying
+            // our captured lock state on top would re-hide the cursor over whatever it opened.
+            bool gameOwnsCursor = RestorePlayerInput();
+            if (gameOwnsCursor) _savedCursorState = false;
+            else RestoreCursor();
         }
 
-        private void DisableGameInputs()
+        /// <summary>
+        /// Text, hex and numeric fields commit on focus-out or Enter rather than per keystroke, so
+        /// that typing a team name does not rebuild the scorebug on every character. Hiding the
+        /// panel does not dispatch focus-out, so a value the user was still typing when they hit
+        /// Esc would simply be discarded. Blurring first makes the normal commit path run.
+        /// </summary>
+        private void CommitFocusedField()
         {
             try
             {
-                // PlayerInput only exists once you've spawned in. In the main menu there's no
-                // PlayerInput, but the chat InputActions still exist — disable them either way.
-                var playerInput = UnityEngine.Object.FindFirstObjectByType<UnityEngine.InputSystem.PlayerInput>();
-                if (playerInput != null)
-                {
-                    playerInput.DeactivateInput();
-                    _inputsWereDisabled = true;
-                }
+                if (_panel == null || _panel.panel == null) return;
+                var focusController = _panel.focusController;
+                if (focusController == null) return;
 
+                var focused = focusController.focusedElement as UITK.VisualElement;
+                if (focused != null && _panel.Contains(focused)) focused.Blur();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Scoreboard] Could not commit the focused field: " + e.Message);
+            }
+        }
+
+        private void TearDownUI()
+        {
+            // Anything still queued was scheduled on _panel, and a scheduled item does not tick
+            // while its element is detached from a panel. A save frozen that way would be thrown
+            // out by the Clear() below rather than written, so drain the queue first.
+            FlushDebounced();
+
+            ScorebugTheme.CloseAllPickers();
+            CloseExportDialog();
+            if (_backdrop != null) _backdrop.RemoveFromHierarchy();
+            _backdrop = null;
+            _panel = null;
+            _scrollView = null;
+            _generalContent = _presetsContent = _advancedContent = _testsContent = null;
+            _tabGeneral = _tabPresets = _tabAdvanced = _tabTests = null;
+            _searchField = null;
+            _resetBtn = null;
+            _resetArmed = false;
+            _debounced.Clear();
+        }
+
+        private void Update()
+        {
+            if (!_isUIVisible) return;
+
+            // The game swaps its UIDocument root when it moves between the menu and the ice, and
+            // everything parented to the old root goes with it. The panel is off the screen but
+            // _isUIVisible is still true, so without this the tail of this method would keep
+            // forcing isMouseRequired on for the rest of the session: cursor stuck visible,
+            // skater unable to move, and no panel left on screen to close.
+            if (_panel == null || _panel.panel == null)
+            {
+                HideUI();
+                return;
+            }
+
+            var kb = UnityEngine.InputSystem.Keyboard.current;
+            if (kb != null && kb.escapeKey.wasPressedThisFrame)
+            {
+                // Esc unwinds one surface at a time, outermost first: a dialog, then an open
+                // dropdown list, then the panel itself. Tearing the whole panel down because
+                // someone backed out of a logo list would throw away their tab and scroll
+                // position, which is exactly what they were trying not to lose.
+                if (IsExportDialogOpen) { CloseExportDialog(); return; }
+                if (ScorebugTheme.AnyPickerOpen) { ScorebugTheme.CloseAllPickers(); return; }
+                HideUI();
+                return;
+            }
+
+            // The game re-locks the cursor whenever one of its own views changes state; keep it
+            // usable while the panel is up.
+            if (UnityEngine.Cursor.lockState != CursorLockMode.None)
+                UnityEngine.Cursor.lockState = CursorLockMode.None;
+            if (!UnityEngine.Cursor.visible)
+                UnityEngine.Cursor.visible = true;
+
+            HoldPlayerInputSuppressed();
+        }
+
+        /// <summary>
+        /// Tell the game a menu wants the mouse, so skating input stops while the panel is up.
+        /// Every action handler in the game's PlayerInput checks this flag. The previous value is
+        /// kept so close can restore it if the game cannot recompute it.
+        /// </summary>
+        private void SuppressPlayerInput()
+        {
+            try
+            {
+                _prevIsMouseRequired = GlobalStateManager.UIState.IsMouseRequired;
+                _savedMouseRequired = true;
+                if (!_prevIsMouseRequired)
+                    GlobalStateManager.SetUIState(new Dictionary<string, object> { { "isMouseRequired", true } });
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Scoreboard] SuppressPlayerInput failed: " + e.Message);
+            }
+        }
+
+        // UIManager recomputes the flag off whenever one of its own views opens or closes, so
+        // it is re-asserted every frame rather than set once.
+        private void HoldPlayerInputSuppressed()
+        {
+            try
+            {
+                if (!GlobalStateManager.UIState.IsMouseRequired)
+                    GlobalStateManager.SetUIState(new Dictionary<string, object> { { "isMouseRequired", true } });
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Hand the mouse back by asking the game to recompute it, not by replaying the value
+        /// captured on open. Esc reaches both the panel and the game's pause action in the same
+        /// frame, and writing a remembered "false" over the pause menu's "true" left the menu up
+        /// with a hidden, locked cursor. Returns true when the game recomputed and now owns the
+        /// mouse and cursor state.
+        /// </summary>
+        private bool RestorePlayerInput()
+        {
+            if (!_savedMouseRequired) return false;
+            _savedMouseRequired = false;
+            try
+            {
+                if (TryGameRecomputeMouseRequirement()) return true;
+                GlobalStateManager.SetUIState(new Dictionary<string, object> { { "isMouseRequired", _prevIsMouseRequired } });
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Scoreboard] RestorePlayerInput failed: " + e.Message);
+            }
+            return false;
+        }
+
+        private static bool TryGameRecomputeMouseRequirement()
+        {
+            if (!_checkMouseRequirementResolved)
+            {
+                _checkMouseRequirementResolved = true;
+                try
+                {
+                    _checkMouseRequirement = typeof(UIManager).GetMethod("CheckMouseRequirement",
+                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
+                        null, Type.EmptyTypes, null);
+                }
+                catch { _checkMouseRequirement = null; }
+
+                if (_checkMouseRequirement == null)
+                    Debug.LogWarning("[Scoreboard] UIManager.CheckMouseRequirement not found; falling back to restoring the captured mouse state.");
+            }
+
+            if (_checkMouseRequirement == null) return false;
+            var mgr = MonoBehaviourSingleton<UIManager>.Instance;
+            if (mgr == null) return false;
+            _checkMouseRequirement.Invoke(mgr, null);
+            return true;
+        }
+
+        private void RestoreCursor()
+        {
+            if (!_savedCursorState) return;
+            UnityEngine.Cursor.lockState = _prevLockState;
+            UnityEngine.Cursor.visible = _prevCursorVisible;
+            _savedCursorState = false;
+        }
+
+        // Typing a team name must not open chat or fire a quick chat, so the chat actions are
+        // disabled while the panel is up. The mouse-required flag does not cover these.
+        private void DisableChatActions()
+        {
+            try
+            {
                 InputManager.TalkAction?.Disable();
                 InputManager.AllChatAction?.Disable();
                 InputManager.TeamChatAction?.Disable();
@@ -550,30 +466,20 @@ namespace CustomScoreboard.UI
                 InputManager.QuickChat3Action?.Disable();
                 InputManager.QuickChat4Action?.Disable();
                 InputManager.QuickChat5Action?.Disable();
+                _chatActionsDisabled = true;
             }
             catch (Exception e)
             {
-                Debug.LogWarning("[Scoreboard] Could not disable inputs: " + e.Message);
+                Debug.LogWarning("[Scoreboard] Could not disable chat inputs: " + e.Message);
             }
         }
 
-        private void EnableGameInputs()
+        private void EnableChatActions()
         {
+            if (!_chatActionsDisabled) return;
+            _chatActionsDisabled = false;
             try
             {
-                if (_inputsWereDisabled)
-                {
-                    var playerInput = UnityEngine.Object.FindFirstObjectByType<UnityEngine.InputSystem.PlayerInput>();
-                    if (playerInput != null)
-                    {
-                        playerInput.ActivateInput();
-                    }
-                    _inputsWereDisabled = false;
-                }
-
-                // Re-enable chat actions unconditionally — DisableGameInputs disables them
-                // regardless of whether a PlayerInput was found, so we must mirror that here
-                // or chat keys stay dead after opening the config in the main menu.
                 InputManager.TalkAction?.Enable();
                 InputManager.AllChatAction?.Enable();
                 InputManager.TeamChatAction?.Enable();
@@ -585,15 +491,103 @@ namespace CustomScoreboard.UI
             }
             catch (Exception e)
             {
-                Debug.LogWarning("[Scoreboard] Could not re-enable inputs: " + e.Message);
+                Debug.LogWarning("[Scoreboard] Could not re-enable chat inputs: " + e.Message);
             }
         }
+
+        // ========== DEBOUNCED SAVES ==========
+
+        // Collapses a burst of changes (a slider drag, an HSV picker drag) into one save or one
+        // scoreboard rebuild, keyed so unrelated bursts do not cancel each other.
+        private void Debounced(string key, Action action, long delayMs = 120)
+        {
+            if (action == null) return;
+            if (_panel == null) { action(); return; }
+
+            PendingAction pending;
+            if (_debounced.TryGetValue(key, out pending) && pending != null && pending.Item != null)
+                pending.Item.Pause();
+
+            var entry = new PendingAction { Action = action };
+            entry.Item = _panel.schedule.Execute(() =>
+            {
+                _debounced.Remove(key);
+                action();
+            }).StartingIn(delayMs);
+            _debounced[key] = entry;
+        }
+
+        // Runs everything still pending, so closing the panel mid-drag never loses an edit.
+        private void FlushDebounced()
+        {
+            if (_debounced.Count == 0) return;
+            var pending = new List<PendingAction>(_debounced.Values);
+            _debounced.Clear();
+            foreach (var p in pending)
+            {
+                try
+                {
+                    if (p.Item != null) p.Item.Pause();
+                    if (p.Action != null) p.Action();
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning("[Scoreboard] Pending save failed: " + e.Message);
+                }
+            }
+        }
+
+        private void SaveConfigDebounced()
+        {
+            Debounced("save", () => SaveScoreboardConfig(_config), 250);
+        }
+
+        // For colours, borders, names: the scorebug is rebuilt, which is the heavy path, so it
+        // waits for the burst to end.
+        private void SaveAndRebuildScoreboard()
+        {
+            Debounced("rebuild", () =>
+            {
+                SaveScoreboardConfig(_config);
+                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
+            }, 150);
+        }
+
+        // For settings that only push into ToasterReskinLoader or hotswap logos.
+        private void SaveAndApplyLight()
+        {
+            Debounced("apply", () =>
+            {
+                SaveScoreboardConfig(_config);
+                if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
+            }, 150);
+        }
+
+        // Cheap live updates run immediately; only the disk write is debounced.
+        private void SaveAndHotswapLogos()
+        {
+            if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
+            SaveConfigDebounced();
+        }
+
+        private void SaveAndReposition()
+        {
+            if (_scoreboardReference != null) _scoreboardReference.UpdatePositionAndScale(_config);
+            SaveConfigDebounced();
+        }
+
+        private void SaveAndReopacity()
+        {
+            if (_scoreboardReference != null) _scoreboardReference.UpdateOpacity(_config);
+            SaveConfigDebounced();
+        }
+
+        // ========== PANEL BUILD ==========
 
         private void CreateUI()
         {
             try
             {
-                // Find the UI root - try to get it from UIDocument or create our own
                 var root = GetUIRoot();
                 if (root == null)
                 {
@@ -601,173 +595,94 @@ namespace CustomScoreboard.UI
                     return;
                 }
 
-                // Create full-screen overlay background (click to close)
-                var overlay = new VisualElement();
-                overlay.style.position = Position.Absolute;
-                overlay.style.width = new Length(100, LengthUnit.Percent);
-                overlay.style.height = new Length(100, LengthUnit.Percent);
-                overlay.style.left = 0;
-                overlay.style.top = 0;
-                overlay.style.backgroundColor = new Color(0f, 0f, 0f, 0.0f);
-                overlay.pickingMode = PickingMode.Position; // Enable click detection
-                overlay.RegisterCallback<PointerUpEvent>(_ => HideUI()); // Click backdrop to close
-                _overlayBackground = overlay;
-
-                // Create main panel with professional readable styling
-                _configPanel = new VisualElement();
-                _configPanel.style.position = Position.Absolute;
-                int targetW = Mathf.Clamp(Mathf.RoundToInt(Screen.width * 0.58f), 680, 980);
-                _configPanel.style.width = targetW;
-                _configPanel.style.left = new Length(50, LengthUnit.Percent);
-                _configPanel.style.top = new Length(50, LengthUnit.Percent);
-                _configPanel.style.translate = new Translate(new Length(-50, LengthUnit.Percent), new Length(-50, LengthUnit.Percent));
-                _configPanel.style.height = new Length(84, LengthUnit.Percent);
-                _configPanel.style.minHeight = new Length(56, LengthUnit.Percent);
-                _configPanel.style.maxHeight = new Length(56, LengthUnit.Percent);
-                _configPanel.style.overflow = Overflow.Hidden;
-                _configPanel.style.flexDirection = FlexDirection.Column;
-                _configPanel.style.backgroundColor = new StyleColor(PanelBg);
-                _configPanel.style.paddingLeft = 8;
-                _configPanel.style.paddingRight = 8;
-                _configPanel.style.paddingTop = 8;
-                _configPanel.style.paddingBottom = 8;
-
-                // Title
-                var title = new Label("SCOREBUG");
-                MakeReadable(title);
-                title.style.fontSize = 50;
-                title.style.unityTextAlign = TextAnchor.MiddleLeft;
-                title.style.marginBottom = 16;
-                _configPanel.Add(title);
-
-                // Tab bar
-                var tabBar = new VisualElement();
-                tabBar.style.flexDirection = FlexDirection.Row;
-                tabBar.style.marginBottom = 8;
-                tabBar.style.height = 50;
-
-                _tabGeneral = MakeTabButton("GENERAL", true, () => SwitchToTab(ScoreboardTab.General));
-                _tabPresets = MakeTabButton("PRESETS", false, () => SwitchToTab(ScoreboardTab.Presets));
-                _tabAdvanced = MakeTabButton("ADVANCED", false, () => SwitchToTab(ScoreboardTab.Advanced));
-                _tabTests = MakeTabButton("TESTDEMOS", false, () => SwitchToTab(ScoreboardTab.Tests));
-
-                tabBar.Add(_tabGeneral);
-                tabBar.Add(_tabPresets);
-                tabBar.Add(_tabAdvanced);
-                tabBar.Add(_tabTests);
-                // MakeTabButton gives every tab an 8px right margin for spacing; the
-                // last tab must not, or it sits 8px off the right edge while the
-                // first tab hugs the left. Zero it so both ends are flush.
-                _tabTests.style.marginRight = 0;
-                _configPanel.Add(tabBar);
-
-                // Search box: filters the rows on the active tab by label text. It
-                // sits above the scroll view so it stays put while the list scrolls.
-                // Styled as a row (RowBg + 12px inset) so SEARCH lines up with the
-                // row labels below it instead of sitting flush against the panel edge.
-                var searchRow = new VisualElement();
-                searchRow.style.flexDirection = FlexDirection.Row;
-                searchRow.style.alignItems = Align.Center;
-                searchRow.style.flexShrink = 0;
-                searchRow.style.height = 50;
-                searchRow.style.marginBottom = 8;
-                searchRow.style.paddingLeft = 12;
-                searchRow.style.paddingRight = 12;
-                searchRow.style.backgroundColor = new StyleColor(RowBg);
-
-                var searchLabel = new Label("SEARCH");
-                searchLabel.style.fontSize = 18;
-                searchLabel.style.marginRight = 8;
-                MakeReadable(searchLabel);
-                searchRow.Add(searchLabel);
-
-                _searchField = new TextField();
-                _searchField.value = _searchQuery;
-                _searchField.style.flexGrow = 1;
-                _searchField.style.height = 34;
-                _searchField.style.backgroundColor = new StyleColor(TextFieldBg);
-                _searchField.style.color = Color.white;
-                ForceUIFont(_searchField);
-                _searchField.RegisterValueChangedCallback(e =>
+                _backdrop = ScorebugTheme.MakeBackdrop();
+                _backdrop.RegisterCallback<UITK.PointerUpEvent>(_ =>
                 {
-                    _searchQuery = e.newValue ?? "";
-                    ApplySearchFilter();
+                    // Click outside to close, except while previewing on the Tests tab. There the
+                    // backdrop is transparent and the scorebug is the thing being watched, so a
+                    // click aimed at the ice or at an animation must not throw the panel away
+                    // along with the tab and scroll position. The click is still swallowed either
+                    // way; Esc and the footer CLOSE remain the ways out.
+                    if (_activeTab != ScoreboardTab.Tests) HideUI();
                 });
-                searchRow.Add(_searchField);
-                _configPanel.Add(searchRow);
 
-                // Create scrollable content
-                _mainScrollView = new ScrollView();
-                _mainScrollView.style.flexGrow = 1;
-                // A flex item's default min-height is its content size, so a long
-                // list keeps the scroll view tall and pushes the footer past the
-                // panel's clipped bottom. Pin min-height to 0 so the scroll view
-                // shrinks and the footer stays in (matches CompAdjust).
-                _mainScrollView.style.flexShrink = 1;
-                _mainScrollView.style.minHeight = 0;
-                _mainScrollView.verticalScrollerVisibility = ScrollerVisibility.Auto;
-                _mainScrollView.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
-                _configPanel.Add(_mainScrollView);
+                // MakePanelRoot registers the inside-click StopPropagation itself, so a click on a
+                // row cannot reach the backdrop's close handler.
+                _panel = ScorebugTheme.MakePanelRoot();
 
-                // Create content containers for each tab
-                _generalContent = new VisualElement();
-                _presetsContent = new VisualElement();
-                _advancedContent = new VisualElement();
-                _testsContent = new VisualElement();
+                // "SCOREBUG" has no space, so the split is explicit and the accent half has no
+                // leading space: the two labels sit flush and read as one word.
+                _panel.Add(ScorebugTheme.MakeHeader("SCORE", "BUG",
+                    "Broadcast scoreboard" + ScorebugTheme.SubtitleSeparator + "SCOREBUG button in the pause menu"
+                    + ScorebugTheme.SubtitleSeparator + "Esc to close",
+                    MakeSearchAside()));
 
-                _mainScrollView.Add(_generalContent);
-                _mainScrollView.Add(_presetsContent);
-                _mainScrollView.Add(_advancedContent);
-                _mainScrollView.Add(_testsContent);
+                var tabStrip = ScorebugTheme.MakeTabStrip();
+                _tabGeneral = ScorebugTheme.MakeTab("General", _activeTab == ScoreboardTab.General, () => SwitchToTab(ScoreboardTab.General));
+                _tabPresets = ScorebugTheme.MakeTab("Presets", _activeTab == ScoreboardTab.Presets, () => SwitchToTab(ScoreboardTab.Presets));
+                _tabAdvanced = ScorebugTheme.MakeTab("Advanced", _activeTab == ScoreboardTab.Advanced, () => SwitchToTab(ScoreboardTab.Advanced));
+                _tabTests = ScorebugTheme.MakeTab("Tests", _activeTab == ScoreboardTab.Tests, () => SwitchToTab(ScoreboardTab.Tests));
+                ScorebugTheme.AddTabHover(_tabGeneral, () => _activeTab == ScoreboardTab.General);
+                ScorebugTheme.AddTabHover(_tabPresets, () => _activeTab == ScoreboardTab.Presets);
+                ScorebugTheme.AddTabHover(_tabAdvanced, () => _activeTab == ScoreboardTab.Advanced);
+                ScorebugTheme.AddTabHover(_tabTests, () => _activeTab == ScoreboardTab.Tests);
+                // Every tab carries a right margin for spacing; the last one must not, or TESTS
+                // sits short of the right edge while GENERAL hugs the left.
+                _tabTests.style.marginRight = 0;
+                tabStrip.Add(_tabGeneral);
+                tabStrip.Add(_tabPresets);
+                tabStrip.Add(_tabAdvanced);
+                tabStrip.Add(_tabTests);
+                _panel.Add(tabStrip);
 
-                // Build content for each tab
-                BuildGeneralTab(_generalContent);
-                BuildPresetsTab(_presetsContent);
-                BuildAdvancedTab(_advancedContent);
-                BuildTestsTab(_testsContent);
+                _scrollView = new UITK.ScrollView();
+                ScorebugTheme.StyleScrollView(_scrollView);
+                _panel.Add(_scrollView);
 
-                // Show initial tab
-                SwitchToTab(ScoreboardTab.General);
+                _generalContent = new UITK.VisualElement();
+                _presetsContent = new UITK.VisualElement();
+                _advancedContent = new UITK.VisualElement();
+                _testsContent = new UITK.VisualElement();
+                _scrollView.Add(_generalContent);
+                _scrollView.Add(_presetsContent);
+                _scrollView.Add(_advancedContent);
+                _scrollView.Add(_testsContent);
 
-                // Button row at bottom (CompAdjust layout): COFFEE? alone on the
-                // left; EXPORT + CLOSE grouped together on the right. No bottom
-                // margins on the buttons - the gap under the row comes from the
-                // panel's bottom padding.
-                var donateBtn = new Button(() => Application.OpenURL("https://buymeacoffee.com/amikiir")) { text = "COFFEE?" };
-                styleBottomButton(donateBtn);
+                // Footer: COFFEE alone on the left, then the closing actions on the right. Every
+                // footer button is neutral, including CLOSE; the two-click RESET is the only one
+                // that ever changes colour, and only while armed.
+                var footer = ScorebugTheme.MakeFooter();
 
-                var exportBtn = new Button(() => ShowExportPackDialog()) { text = "EXPORT FOR WORKSHOP" };
-                styleBottomButton(exportBtn);
-                exportBtn.style.marginLeft = 8;
+                var donate = new UITK.Button(() => Application.OpenURL("https://buymeacoffee.com/amikiir")) { text = "Coffee?" };
+                ScorebugTheme.StyleFooterButton(donate);
+                donate.style.marginLeft = 0;
+                ScorebugTheme.AddButtonFlash(donate);
+                footer.Add(donate);
+                footer.Add(ScorebugTheme.MakeSpacer());
 
-                var closeButton = new Button(() => HideUI()) { text = "CLOSE" };
-                styleBottomButton(closeButton);
-                closeButton.style.marginLeft = 8;
-                closeButton.style.paddingRight = 182;
+                var export = new UITK.Button(ShowExportPackDialog) { text = "Export pack" };
+                ScorebugTheme.StyleFooterButton(export);
+                ScorebugTheme.AddButtonFlash(export);
+                footer.Add(export);
 
-                var buttonRow = new VisualElement();
-                buttonRow.style.flexDirection = FlexDirection.Row;
-                buttonRow.style.justifyContent = Justify.SpaceBetween;
-                buttonRow.style.marginTop = 8;
-                buttonRow.style.flexShrink = 0;   // footer keeps its size; the list shrinks instead
-                buttonRow.Add(donateBtn);
-                var rightButtons = new VisualElement();
-                rightButtons.style.flexDirection = FlexDirection.Row;
-                rightButtons.Add(exportBtn);
-                rightButtons.Add(closeButton);
-                buttonRow.Add(rightButtons);
+                _resetBtn = new UITK.Button(OnResetClicked) { text = "Reset to defaults" };
+                ScorebugTheme.StyleFooterButton(_resetBtn);
+                _resetBtn.style.paddingLeft = 14;
+                _resetBtn.style.paddingRight = 14;
+                ScorebugTheme.SetArmedLook(_resetBtn, false);
+                footer.Add(_resetBtn);
 
-                _configPanel.Add(buttonRow);
+                var close = new UITK.Button(HideUI) { text = "Close" };
+                ScorebugTheme.StyleFooterButton(close);
+                ScorebugTheme.AddButtonFlash(close);
+                footer.Add(close);
 
-                // Prevent clicks on panel from closing (both ClickEvent and PointerUpEvent)
-                _configPanel.RegisterCallback<ClickEvent>(evt => evt.StopPropagation());
-                _configPanel.RegisterCallback<PointerUpEvent>(evt => evt.StopPropagation());
+                _panel.Add(footer);
 
-                // Add panel to overlay, then overlay to root
-                overlay.Add(_configPanel);
-                root.Add(overlay);
-
-                overlay.style.display = DisplayStyle.None;
+                // Backdrop first so the panel paints on top of it; the panel is its child, so the
+                // two displays are flipped together.
+                root.Add(_backdrop);
+                _backdrop.Add(_panel);
             }
             catch (Exception e)
             {
@@ -775,428 +690,178 @@ namespace CustomScoreboard.UI
             }
         }
 
-        private UITK.Button MakeTabButton(string text, bool isActive, Action onClick)
+        // Drops every tab's rows so they are rebuilt from the live config, then builds only the
+        // tab the user is actually looking at. The other three are built on demand by SwitchToTab.
+        //
+        // Building all four eagerly meant every open, every preset apply, every reorder and every
+        // server connect constructed the Advanced tab's twenty-odd colour rows - three sliders
+        // each, inside a collapsed picker - and re-scanned the logo folder from disk, only to hide
+        // the result immediately.
+        private void RebuildTabs()
         {
-            var btn = new UITK.Button(onClick) { text = text };
-            btn.style.height = 50;
-            btn.style.flexGrow = 1;
-            btn.style.paddingLeft = 8;
-            btn.style.paddingRight = 8;
-            btn.style.marginRight = 8;
-            // Spacing below the tab strip is owned by tabBar.marginBottom; the
-            // button keeps no bottom margin of its own (it used to stack a second
-            // gap and bleed past the strip into the search row).
-            btn.style.marginBottom = 0;
-            btn.style.fontSize = 24;
-            btn.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
-            btn.style.borderTopLeftRadius = 6;
-            btn.style.borderTopRightRadius = 6;
-            btn.style.borderBottomLeftRadius = 0;
-            btn.style.borderBottomRightRadius = 0;
-            btn.style.borderBottomWidth = isActive ? 3 : 0;
-            btn.style.borderBottomColor = new StyleColor(Color.white);
-            btn.style.backgroundColor = new StyleColor(isActive ? TabActiveBg : TabInactiveBg);
-            btn.style.color = isActive ? Color.white : new Color(0.7f, 0.7f, 0.7f);
-            ForceUIFont(btn);
+            if (_panel == null) return;
+            ScorebugTheme.CloseAllPickers();
 
-            // Add hover effect - white background on hover (unless active)
-            btn.RegisterCallback<PointerEnterEvent>(_ => {
-                float borderWidth = btn.resolvedStyle.borderBottomWidth;
-                if (borderWidth < 1)
-                {
-                    btn.style.backgroundColor = new StyleColor(Color.white);
-                    btn.style.color = Color.black;
-                }
-            });
-            btn.RegisterCallback<PointerLeaveEvent>(_ => {
-                float borderWidth = btn.resolvedStyle.borderBottomWidth;
-                if (borderWidth < 1)
-                {
-                    btn.style.backgroundColor = new StyleColor(TabInactiveBg);
-                    btn.style.color = new Color(0.7f, 0.7f, 0.7f);
-                }
-            });
+            if (_generalContent != null) _generalContent.Clear();
+            if (_presetsContent != null) _presetsContent.Clear();
+            if (_advancedContent != null) _advancedContent.Clear();
+            if (_testsContent != null) _testsContent.Clear();
 
-            return btn;
+            SwitchToTab(_activeTab);
+        }
+
+        // Builds one tab's rows if they are not already there. An empty container IS the "not
+        // built yet" signal: every builder adds at least one section, so a built tab always has
+        // children and this cannot rebuild one twice.
+        private void EnsureTabBuilt(ScoreboardTab tab)
+        {
+            switch (tab)
+            {
+                case ScoreboardTab.General:
+                    if (_generalContent != null && _generalContent.childCount == 0) BuildGeneralTab(_generalContent);
+                    break;
+                case ScoreboardTab.Presets:
+                    if (_presetsContent != null && _presetsContent.childCount == 0) BuildPresetsTab(_presetsContent);
+                    break;
+                case ScoreboardTab.Advanced:
+                    if (_advancedContent != null && _advancedContent.childCount == 0) BuildAdvancedTab(_advancedContent);
+                    break;
+                case ScoreboardTab.Tests:
+                    if (_testsContent != null && _testsContent.childCount == 0) BuildTestsTab(_testsContent);
+                    break;
+            }
         }
 
         private void SwitchToTab(ScoreboardTab tab)
         {
+            DisarmReset();                     // leaving the tab cancels a pending reset confirm
+            ScorebugTheme.CloseAllPickers();   // the rows a list was anchored to may be hidden
             _activeTab = tab;
             UpdateTabStyles();
+            EnsureTabBuilt(tab);
 
-            if (_generalContent != null) _generalContent.style.display = (tab == ScoreboardTab.General) ? DisplayStyle.Flex : DisplayStyle.None;
-            if (_presetsContent != null) _presetsContent.style.display = (tab == ScoreboardTab.Presets) ? DisplayStyle.Flex : DisplayStyle.None;
-            if (_advancedContent != null) _advancedContent.style.display = (tab == ScoreboardTab.Advanced) ? DisplayStyle.Flex : DisplayStyle.None;
-            if (_testsContent != null) _testsContent.style.display = (tab == ScoreboardTab.Tests) ? DisplayStyle.Flex : DisplayStyle.None;
+            if (_generalContent != null) _generalContent.style.display = tab == ScoreboardTab.General ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+            if (_presetsContent != null) _presetsContent.style.display = tab == ScoreboardTab.Presets ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+            if (_advancedContent != null) _advancedContent.style.display = tab == ScoreboardTab.Advanced ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+            if (_testsContent != null) _testsContent.style.display = tab == ScoreboardTab.Tests ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
 
-            // Re-apply the active search query to the newly-shown tab's rows.
-            // (ActiveTabContainer / MarkSearchable / ApplySearchFilter live in
-            // ScoreboardUIManager.Search.cs.)
+            // The scorebug sits above the panel and stays on screen, and the Tests tab exists to
+            // watch it fire. The design system's 55% backdrop would have a broadcaster judging
+            // goal animations and team colours through a black wash, so it is cleared there.
+            //
+            // Picking has to go with the colour. The wash was the only thing saying the screen was
+            // modal, so a transparent backdrop that still hit-tests is an invisible full-screen
+            // click-catcher: clicking the ice to watch the animation you just fired would close
+            // the panel. UITK still routes clicks to descendants of an Ignore element, so the
+            // panel and its tiles keep working, leaving Esc and CLOSE as the ways out.
+            // Only the colour moves. Picking deliberately stays on: the backdrop must keep
+            // swallowing clicks, or the game's own pause and main menu buttons would be live
+            // behind a transparent panel backdrop. The accidental-close problem is solved in the
+            // backdrop's click handler instead, which does not close while this tab is up.
+            if (_backdrop != null)
+                _backdrop.style.backgroundColor = tab == ScoreboardTab.Tests ? Color.clear : ScorebugTheme.Backdrop;
+
             ApplySearchFilter();
         }
 
         private void UpdateTabStyles()
         {
-            UpdateSingleTabStyle(_tabGeneral, _activeTab == ScoreboardTab.General);
-            UpdateSingleTabStyle(_tabPresets, _activeTab == ScoreboardTab.Presets);
-            UpdateSingleTabStyle(_tabAdvanced, _activeTab == ScoreboardTab.Advanced);
-            UpdateSingleTabStyle(_tabTests, _activeTab == ScoreboardTab.Tests);
+            ScorebugTheme.SetTabVisual(_tabGeneral, _activeTab == ScoreboardTab.General);
+            ScorebugTheme.SetTabVisual(_tabPresets, _activeTab == ScoreboardTab.Presets);
+            ScorebugTheme.SetTabVisual(_tabAdvanced, _activeTab == ScoreboardTab.Advanced);
+            ScorebugTheme.SetTabVisual(_tabTests, _activeTab == ScoreboardTab.Tests);
         }
 
-        private void UpdateSingleTabStyle(UITK.Button btn, bool active)
+        // ========== RESET ==========
+
+        // Two-click: the first press arms the button and it disarms itself after a few seconds,
+        // so a misaimed click next to CLOSE cannot wipe the config.
+        private void OnResetClicked()
         {
-            if (btn == null) return;
-            btn.style.backgroundColor = new StyleColor(active ? TabActiveBg : TabInactiveBg);
-            btn.style.color = active ? Color.white : new Color(0.7f, 0.7f, 0.7f);
-            btn.style.borderBottomWidth = active ? 3 : 0;
-        }
-
-        // BuildGeneralTab moved to ScoreboardUIManager.GeneralTab.cs
-        // BuildPresetsTab moved to ScoreboardUIManager.PresetsTab.cs
-        // BuildAdvancedTab moved to ScoreboardUIManager.AdvancedTab.cs
-        // BuildTestsTab moved to ScoreboardUIManager.TestsTab.cs
-
-        // Styling methods moved to ScoreboardUIManager.Styling.cs
-
-        private void SaveAndApplyConfig()
-        {
-            try
+            if (!_resetArmed)
             {
-                SaveScoreboardConfig(_config);
-                
-                // Apply config changes using lightweight method (no UI recreation)
-                if (_scoreboardReference != null)
-                {
-                    _scoreboardReference.ApplyConfigChanges(_config);
-                }
-                // Don't hide UI - let user continue configuring
+                _resetArmed = true;
+                _resetBtn.text = "CONFIRM RESET";
+                ScorebugTheme.SetArmedLook(_resetBtn, true);
+                if (_resetDisarmTimer != null) _resetDisarmTimer.Pause();
+                _resetDisarmTimer = _resetBtn.schedule.Execute(DisarmReset).StartingIn(4000);
+                return;
             }
-            catch (Exception e)
+
+            DisarmReset();
+            ResetToDefaults();
+        }
+
+        private void DisarmReset()
+        {
+            _resetArmed = false;
+            if (_resetDisarmTimer != null) { _resetDisarmTimer.Pause(); _resetDisarmTimer = null; }
+            if (_resetBtn != null)
             {
-                Debug.LogError("[Scoreboard] Failed to save config: " + e);
+                _resetBtn.text = "RESET TO DEFAULTS";
+                ScorebugTheme.SetArmedLook(_resetBtn, false);
             }
         }
 
         private void ResetToDefaults()
         {
+            FlushDebounced();
             _config = new ScoreboardConfig();
-            SaveScoreboardConfig(_config); // Save the default config
-            
-            // Refresh the scoreboard with new settings
-            if (_scoreboardReference != null)
-            {
-                _scoreboardReference.RefreshScoreboardUI();
-            }
-            
-            HideUI();
-            _configPanel = null; // Force UI recreation with new values
-            ShowUI();
+            ScoreboardConfig.Migrate(_config);
+            SaveScoreboardConfig(_config);
+            if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
+            RefreshUI();
         }
+
+        // ========== CONFIG IO ==========
 
         private ScoreboardConfig LoadScoreboardConfig()
         {
-            try
-            {
-                string configDir = ScoreboardPaths.ConfigDir;
-                string configPath = ScoreboardPaths.ConfigPath;
-                
-                if (File.Exists(configPath))
-                {
-                    string json = File.ReadAllText(configPath);
-                    return JsonUtility.FromJson<ScoreboardConfig>(json) ?? new ScoreboardConfig();
-                }
-                
-                // Try to migrate from old location FIRST (config/CustomScoreboard.json)
-                string oldConfigPath = Path.Combine(ScoreboardPaths.GameRoot, "config", "CustomScoreboard.json");
-                if (File.Exists(oldConfigPath))
-                {
-                    Directory.CreateDirectory(configDir);
-                    File.Copy(oldConfigPath, configPath, true);
-                    Debug.Log($"[Scoreboard] Migrated config from old location: {oldConfigPath}");
-                    
-                    // Rename old file to _old instead of deleting
-                    try
-                    {
-                        string oldConfigBackup = oldConfigPath.Replace(".json", "_old.json");
-                        if (File.Exists(oldConfigBackup)) File.Delete(oldConfigBackup);
-                        File.Move(oldConfigPath, oldConfigBackup);
-                        Debug.Log($"[Scoreboard] Renamed old config file to: {oldConfigBackup}");
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogWarning($"[Scoreboard] Could not rename old config file: {ex.Message}");
-                    }
-                    
-                    string json = File.ReadAllText(configPath);
-                    return JsonUtility.FromJson<ScoreboardConfig>(json) ?? new ScoreboardConfig();
-                }
-                
-                // Try to copy default config from the DLL directory (works for both Plugins and Workshop)
-                string dllPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-                string dllDirectory = Path.GetDirectoryName(dllPath);
-                string defaultConfigPath = Path.Combine(dllDirectory, "CustomScoreboard.json");
-                
-                if (File.Exists(defaultConfigPath))
-                {
-                    Directory.CreateDirectory(configDir);
-                    File.Copy(defaultConfigPath, configPath, false);
-                    Debug.Log($"[Scoreboard] Copied default config from {defaultConfigPath}");
-                    
-                    string json = File.ReadAllText(configPath);
-                    return JsonUtility.FromJson<ScoreboardConfig>(json) ?? new ScoreboardConfig();
-                }
-                
-                // Fallback to code defaults if file not found
-                var defaultConfig = new ScoreboardConfig();
-                SaveScoreboardConfig(defaultConfig);
-                return defaultConfig;
-            }
-            catch (Exception e)
-            {
-                Debug.LogError($"[Scoreboard] Failed to load config: {e}");
-                return new ScoreboardConfig();
-            }
+            return ScoreboardConfigIO.Load();
         }
 
         private void SaveScoreboardConfig(ScoreboardConfig config)
         {
-            try
-            {
-                Directory.CreateDirectory(ScoreboardPaths.ConfigDir);
-                string json = JsonUtility.ToJson(config, true);
-                File.WriteAllText(ScoreboardPaths.ConfigPath, json);
-            }
-            catch (Exception e)
-            {
-                Debug.LogError($"[Scoreboard] Failed to save config: " + e);
-            }
+            ScoreboardConfigIO.Save(config);
         }
 
-        private PresetsConfig LoadPresetsConfig()
+        // ========== ROOT ==========
+
+        private UITK.VisualElement GetUIRoot()
         {
             try
             {
-                string configDir = ScoreboardPaths.ConfigDir;
-                string configPath = ScoreboardPaths.PresetsPath;
-                
-                if (File.Exists(configPath))
-                {
-                    string json = File.ReadAllText(configPath);
-                    var loadedPresets = new PresetsConfig();
-                    
-                    // Manual JSON parsing for team presets
-                    int presetsStart = json.IndexOf("\"teamPresets\": [");
-                    if (presetsStart >= 0)
-                    {
-                        presetsStart = json.IndexOf('[', presetsStart);
-                        int presetsEnd = FindMatchingBracket(json, presetsStart);
-                        if (presetsEnd > presetsStart)
-                        {
-                            ParsePresets(json.Substring(presetsStart, presetsEnd - presetsStart + 1), loadedPresets.teamPresets);
-                        }
-                    }
-                    
-                    // Manual JSON parsing for size presets
-                    int sizePresetsStart = json.IndexOf("\"sizePresets\": [");
-                    if (sizePresetsStart >= 0)
-                    {
-                        sizePresetsStart = json.IndexOf('[', sizePresetsStart);
-                        int sizePresetsEnd = FindMatchingBracket(json, sizePresetsStart);
-                        if (sizePresetsEnd > sizePresetsStart)
-                        {
-                            ParseSizePresets(json.Substring(sizePresetsStart, sizePresetsEnd - sizePresetsStart + 1), loadedPresets.sizePresets);
-                        }
-                    }
-                    
-                    Debug.Log($"[Scoreboard] Loaded presets - Team: {loadedPresets.teamPresets.Count}, Size: {loadedPresets.sizePresets.Count}");
-                    return loadedPresets;
-                }
-                
-                // Try to migrate from old location FIRST (config/ScoreboardPresets.json)
-                string oldPresetsPath = Path.Combine(ScoreboardPaths.GameRoot, "config", "ScoreboardPresets.json");
-                if (File.Exists(oldPresetsPath))
-                {
-                    Directory.CreateDirectory(configDir);
-                    File.Copy(oldPresetsPath, configPath, true);
-                    Debug.Log($"[Scoreboard] Migrated presets from old location: {oldPresetsPath}");
-                    
-                    // Rename old file to _old instead of deleting
-                    try
-                    {
-                        string oldPresetsBackup = oldPresetsPath.Replace(".json", "_old.json");
-                        if (File.Exists(oldPresetsBackup)) File.Delete(oldPresetsBackup);
-                        File.Move(oldPresetsPath, oldPresetsBackup);
-                        Debug.Log($"[Scoreboard] Renamed old presets file to: {oldPresetsBackup}");
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogWarning($"[Scoreboard] Could not rename old presets file: {ex.Message}");
-                    }
-                    
-                    string json = File.ReadAllText(configPath);
-                    var loadedPresets = new PresetsConfig();
-                    
-                    int presetsStart = json.IndexOf("\"teamPresets\": [");
-                    if (presetsStart >= 0)
-                    {
-                        presetsStart = json.IndexOf('[', presetsStart);
-                        int presetsEnd = FindMatchingBracket(json, presetsStart);
-                        if (presetsEnd > presetsStart)
-                        {
-                            ParsePresets(json.Substring(presetsStart, presetsEnd - presetsStart + 1), loadedPresets.teamPresets);
-                        }
-                    }
-                    
-                    int sizePresetsStart = json.IndexOf("\"sizePresets\": [");
-                    if (sizePresetsStart >= 0)
-                    {
-                        sizePresetsStart = json.IndexOf('[', sizePresetsStart);
-                        int sizePresetsEnd = FindMatchingBracket(json, sizePresetsStart);
-                        if (sizePresetsEnd > sizePresetsStart)
-                        {
-                            ParseSizePresets(json.Substring(sizePresetsStart, sizePresetsEnd - sizePresetsStart + 1), loadedPresets.sizePresets);
-                        }
-                    }
-                    
-                    return loadedPresets;
-                }
-                
-                // Try to copy default presets from the DLL directory (works for both Plugins and Workshop)
-                string dllPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-                string dllDirectory = Path.GetDirectoryName(dllPath);
-                string defaultPresetsPath = Path.Combine(dllDirectory, "ScoreboardPresets.json");
-                
-                if (File.Exists(defaultPresetsPath))
-                {
-                    Directory.CreateDirectory(configDir);
-                    try
-                    {
-                        File.Copy(defaultPresetsPath, configPath, true);
-                        Debug.Log($"[Scoreboard] Copied default presets from {defaultPresetsPath}");
-                    }
-                    catch (Exception ex)
-                    {
-                        Debug.LogWarning($"[Scoreboard] Failed to copy default presets: {ex.Message}");
-                        // Don't return empty - continue to try loading what we have
-                    }
-                    
-                    if (File.Exists(configPath))
-                    {
-                        string json = File.ReadAllText(configPath);
-                        var loadedPresets = new PresetsConfig();
-                        
-                        int presetsStart = json.IndexOf("\"teamPresets\": [");
-                        if (presetsStart >= 0)
-                        {
-                            presetsStart = json.IndexOf('[', presetsStart);
-                            int presetsEnd = FindMatchingBracket(json, presetsStart);
-                            if (presetsEnd > presetsStart)
-                            {
-                                ParsePresets(json.Substring(presetsStart, presetsEnd - presetsStart + 1), loadedPresets.teamPresets);
-                            }
-                        }
-                        
-                        int sizePresetsStart = json.IndexOf("\"sizePresets\": [");
-                        if (sizePresetsStart >= 0)
-                        {
-                            sizePresetsStart = json.IndexOf('[', sizePresetsStart);
-                            int sizePresetsEnd = FindMatchingBracket(json, sizePresetsStart);
-                            if (sizePresetsEnd > sizePresetsStart)
-                            {
-                                ParseSizePresets(json.Substring(sizePresetsStart, sizePresetsEnd - sizePresetsStart + 1), loadedPresets.sizePresets);
-                            }
-                        }
-                        
-                        if (loadedPresets.teamPresets.Count > 0 || loadedPresets.sizePresets.Count > 0)
-                        {
-                            return loadedPresets;
-                        }
-                    }
-                }
-                
-                // Fall back to empty presets
-                var defaultPresets = new PresetsConfig();
-                InitializeDefaultPresets(defaultPresets);
-                SavePresetsConfig(defaultPresets);
-                return defaultPresets;
-            }
-            catch (Exception e)
-            {
-                Debug.LogError($"[Scoreboard] Failed to load presets: {e}");
-                var presets = new PresetsConfig();
-                InitializeDefaultPresets(presets);
-                return presets;
-            }
-        }
-        
-        private int FindMatchingBracket(string json, int startPos)
-        {
-            int depth = 0;
-            for (int i = startPos; i < json.Length; i++)
-            {
-                if (json[i] == '[') depth++;
-                else if (json[i] == ']')
-                {
-                    depth--;
-                    if (depth == 0) return i;
-                }
-            }
-            return -1;
-        }
+                var uiManager = MonoBehaviourSingleton<UIManager>.Instance;
+                if (uiManager != null && uiManager.RootVisualElement != null)
+                    return uiManager.RootVisualElement;
 
-        private VisualElement GetUIRoot()
-        {
-            try
-            {
-                // Try to find an existing UIDocument first
-                var uiDocuments = FindObjectsByType<UIDocument>(FindObjectsSortMode.None);
-                foreach (var doc in uiDocuments)
-                {
-                    if (doc != null && doc.rootVisualElement != null)
-                    {
-                        Debug.Log("[Scoreboard] Using existing UIDocument");
-                        return doc.rootVisualElement;
-                    }
-                }
-
-                // If no UIDocument found, create our own
-                Debug.Log("[Scoreboard] Creating new UIDocument");
-                var uiGameObject = new GameObject("ScoreboardUI");
-                DontDestroyOnLoad(uiGameObject);
-                
-                _uiDocument = uiGameObject.AddComponent<UIDocument>();
-                
-                // Try to get panel settings from UIManager
-                try
-                {
-                    var uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-                    if (uiManager?.PanelSettings != null)
-                    {
-                        _uiDocument.panelSettings = uiManager.PanelSettings;
-                        Debug.Log("[Scoreboard] Panel settings applied from UIManager");
-                    }
-                }
-                catch (Exception panelEx)
-                {
-                    Debug.LogWarning("[Scoreboard] Could not get UIManager panel settings: " + panelEx.Message);
-                }
-
-                return _uiDocument.rootVisualElement;
+                var doc = UnityEngine.Object.FindFirstObjectByType<UITK.UIDocument>(FindObjectsInactive.Include);
+                if (doc != null) return doc.rootVisualElement;
             }
             catch (Exception e)
             {
                 Debug.LogError("[Scoreboard] Failed to get UI root: " + e);
-                return null;
             }
+            return null;
         }
 
         private void OnDestroy()
         {
-            UnhookEvents();
-            if (_configPanel != null && _configPanel.parent != null)
+            try
             {
-                _configPanel.RemoveFromHierarchy();
+                FlushDebounced();
+                UnhookEvents();
+                EnableChatActions();
+                if (_isUIVisible)
+                {
+                    if (!RestorePlayerInput()) RestoreCursor();
+                    _savedCursorState = false;
+                }
+                TearDownUI();
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Scoreboard] OnDestroy cleanup failed: " + e.Message);
             }
         }
     }

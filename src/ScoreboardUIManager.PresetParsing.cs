@@ -1,170 +1,286 @@
+// ScoreboardUIManager.PresetParsing.cs - ScoreboardPresets.json on disk.
+//
+// The file is read and written by hand rather than through JsonUtility (which cannot serialise
+// nested lists in a way older files can read), so two rules apply to every field:
+//
+//   Numbers are written with the invariant culture. The old writer used the machine's own
+//   culture, so on a comma-decimal locale "scoreboardScale": 1,68 was written and read back as
+//   1 (the reader stopped at the comma), which is why scale never applied from a preset for
+//   some players. The reader now also accepts that comma form so their existing files heal.
+//
+//   Every field has a default, taken from the class defaults, so a hand-edited or partial pack
+//   fills in what it does not mention instead of silently reading 0 (a scale of 0 makes the
+//   scorebug vanish). The reader is also indifferent to whitespace around the colon.
+//
+// Any new TeamPreset/SizePreset field must be added to BOTH the parser and the writer here, or
+// it will not persist.
+
 using System;
 using System.Collections.Generic;
-using System.Linq;
-using UnityEngine;
+using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.RegularExpressions;
+using UnityEngine;
 
 namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager
     {
-        private void ParsePresets(string arrayJson, List<TeamPreset> presetList)
+        // ========== LOADING ==========
+
+        private PresetsConfig LoadPresetsConfig()
         {
-            // Find all preset objects in the array
-            int searchStart = 1; // Skip opening bracket
+            try
+            {
+                string configDir = ScoreboardPaths.ConfigDir;
+                string configPath = ScoreboardPaths.PresetsPath;
+
+                if (!File.Exists(configPath))
+                {
+                    // Pre-ModHub location first (config/ScoreboardPresets.json), then the defaults
+                    // shipped next to the DLL.
+                    string oldPresetsPath = Path.Combine(ScoreboardPaths.GameRoot, "config", "ScoreboardPresets.json");
+                    if (File.Exists(oldPresetsPath))
+                    {
+                        Directory.CreateDirectory(configDir);
+                        File.Copy(oldPresetsPath, configPath, true);
+                        Debug.Log("[Scoreboard] Migrated presets from old location: " + oldPresetsPath);
+                        try
+                        {
+                            string oldPresetsBackup = oldPresetsPath.Replace(".json", "_old.json");
+                            if (File.Exists(oldPresetsBackup)) File.Delete(oldPresetsBackup);
+                            File.Move(oldPresetsPath, oldPresetsBackup);
+                        }
+                        catch (Exception ex)
+                        {
+                            Debug.LogWarning("[Scoreboard] Could not rename old presets file: " + ex.Message);
+                        }
+                    }
+                    else
+                    {
+                        string dllDirectory = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
+                        string defaultPresetsPath = Path.Combine(dllDirectory ?? "", "ScoreboardPresets.json");
+                        if (File.Exists(defaultPresetsPath))
+                        {
+                            Directory.CreateDirectory(configDir);
+                            try
+                            {
+                                File.Copy(defaultPresetsPath, configPath, true);
+                                Debug.Log("[Scoreboard] Copied default presets from " + defaultPresetsPath);
+                            }
+                            catch (Exception ex)
+                            {
+                                Debug.LogWarning("[Scoreboard] Failed to copy default presets: " + ex.Message);
+                            }
+                        }
+                    }
+                }
+
+                if (File.Exists(configPath))
+                {
+                    var loaded = ParsePresetsJson(File.ReadAllText(configPath));
+                    if (loaded.teamPresets.Count > 0 || loaded.sizePresets.Count > 0)
+                    {
+                        Debug.Log("[Scoreboard] Loaded presets - Team: " + loaded.teamPresets.Count + ", Size: " + loaded.sizePresets.Count);
+                        return loaded;
+                    }
+
+                    // The file exists but yielded nothing - either the user removed every preset,
+                    // or the file is malformed and we would rather they fixed it by hand. Either
+                    // way it is THEIR file: return empty instead of falling through to the
+                    // defaults below, which would write built-in presets over the top of it.
+                    Debug.LogWarning("[Scoreboard] " + configPath + " parsed to zero presets; leaving the file untouched.");
+                    return loaded;
+                }
+
+                var defaults = new PresetsConfig();
+                InitializeDefaultPresets(defaults);
+                SavePresetsConfig(defaults);
+                return defaults;
+            }
+            catch (Exception e)
+            {
+                Debug.LogError("[Scoreboard] Failed to load presets: " + e);
+                var presets = new PresetsConfig();
+                InitializeDefaultPresets(presets);
+                return presets;
+            }
+        }
+
+        /// <summary>
+        /// Parses a whole ScoreboardPresets.json document (the user's own file or a workshop
+        /// pack's). Files without a formatVersion predate the anchored league logo and stored
+        /// its absolute position in the offsets, so those are zeroed to keep the logo where the
+        /// anchored renderer has been drawing it.
+        /// </summary>
+        private static PresetsConfig ParsePresetsJson(string json)
+        {
+            var result = new PresetsConfig();
+            if (string.IsNullOrEmpty(json)) return result;
+
+            result.formatVersion = ParseIntValue(json, "formatVersion", 0);
+
+            string teamArray = ExtractArray(json, "teamPresets");
+            if (teamArray != null) ParseTeamPresets(teamArray, result.teamPresets);
+
+            string sizeArray = ExtractArray(json, "sizePresets");
+            if (sizeArray != null) ParseSizePresets(sizeArray, result.sizePresets);
+
+            if (result.formatVersion < 2)
+            {
+                foreach (var preset in result.sizePresets)
+                {
+                    preset.leagueLogoOffsetX = 0f;
+                    preset.leagueLogoOffsetY = 0f;
+                }
+            }
+
+            return result;
+        }
+
+        private static void ParseTeamPresets(string arrayJson, List<TeamPreset> presetList)
+        {
+            var d = new TeamPreset();
+            foreach (string objJson in EnumerateObjects(arrayJson))
+            {
+                var preset = new TeamPreset();
+                preset.presetName = ParseStringValue(objJson, "presetName", "Preset");
+                preset.teamName = ParseStringValue(objJson, "teamName", "TEAM");
+                preset.teamColorHex = ParseStringValue(objJson, "teamColorHex", "#2E59C1");
+                preset.teamTextColorHex = ParseStringValue(objJson, "teamTextColorHex", "#FFFFFF");
+                preset.borderColorHex = ParseStringValue(objJson, "borderColorHex", "#1E3A8A");
+                preset.gradientLeftColorHex = ParseStringValue(objJson, "gradientLeftColorHex", "#FFFFFF");
+                preset.gradientRightColorHex = ParseStringValue(objJson, "gradientRightColorHex", "#000000");
+                preset.logoFile = ParseStringValue(objJson, "logoFile", "blueteamlogo.png");
+                preset.logoWidth = ParseFloatValue(objJson, "logoWidth", d.logoWidth);
+                preset.logoHeight = ParseFloatValue(objJson, "logoHeight", d.logoHeight);
+                preset.logoOffsetX = ParseFloatValue(objJson, "logoOffsetX", d.logoOffsetX);
+                preset.logoOffsetY = ParseFloatValue(objJson, "logoOffsetY", d.logoOffsetY);
+                // Empty strings are valid here - they mean "follow the team colour / text colour".
+                preset.minimapPlayerColorHex = ParseStringValue(objJson, "minimapPlayerColorHex", "");
+                preset.minimapNumberColorHex = ParseStringValue(objJson, "minimapNumberColorHex", "");
+                // Empty string is valid - means no linked ToasterReskinLoader preset.
+                preset.trlPresetName = ParseStringValue(objJson, "trlPresetName", "");
+                presetList.Add(preset);
+            }
+        }
+
+        private static void ParseSizePresets(string arrayJson, List<SizePreset> presetList)
+        {
+            var d = new SizePreset();
+            foreach (string objJson in EnumerateObjects(arrayJson))
+            {
+                var p = new SizePreset();
+                p.presetName = ParseStringValue(objJson, "presetName", "Size Preset");
+                p.scoreboardX = ParseFloatValue(objJson, "scoreboardX", d.scoreboardX);
+                p.scoreboardY = ParseFloatValue(objJson, "scoreboardY", d.scoreboardY);
+                p.scoreboardScale = ParseFloatValue(objJson, "scoreboardScale", d.scoreboardScale);
+                if (p.scoreboardScale <= 0f) p.scoreboardScale = d.scoreboardScale;
+                p.leagueLogoFile = ParseStringValue(objJson, "leagueLogoFile", "nhl.png");
+                p.leagueLogoOffsetX = ParseFloatValue(objJson, "leagueLogoOffsetX", d.leagueLogoOffsetX);
+                p.leagueLogoOffsetY = ParseFloatValue(objJson, "leagueLogoOffsetY", d.leagueLogoOffsetY);
+                p.leagueLogoWidth = ParseFloatValue(objJson, "leagueLogoWidth", d.leagueLogoWidth);
+                p.leagueLogoHeight = ParseFloatValue(objJson, "leagueLogoHeight", d.leagueLogoHeight);
+                p.lineupPopupOffsetY = ParseFloatValue(objJson, "lineupPopupOffsetY", d.lineupPopupOffsetY);
+                p.lineupPopupOffsetX = ParseFloatValue(objJson, "lineupPopupOffsetX", d.lineupPopupOffsetX);
+                p.blueStatPopupOffsetX = ParseFloatValue(objJson, "blueStatPopupOffsetX", d.blueStatPopupOffsetX);
+                p.redStatPopupOffsetX = ParseFloatValue(objJson, "redStatPopupOffsetX", d.redStatPopupOffsetX);
+                p.statPopupOffsetY = ParseFloatValue(objJson, "statPopupOffsetY", d.statPopupOffsetY);
+                p.scoringSummaryX = ParseFloatValue(objJson, "scoringSummaryX", d.scoringSummaryX);
+                p.scoringSummaryY = ParseFloatValue(objJson, "scoringSummaryY", d.scoringSummaryY);
+                p.scoringSummaryScale = ParseFloatValue(objJson, "scoringSummaryScale", d.scoringSummaryScale);
+                p.periodSummaryX = ParseFloatValue(objJson, "periodSummaryX", d.periodSummaryX);
+                p.periodSummaryY = ParseFloatValue(objJson, "periodSummaryY", d.periodSummaryY);
+                p.periodSummaryScale = ParseFloatValue(objJson, "periodSummaryScale", d.periodSummaryScale);
+                p.goalOverlayOffsetX = ParseFloatValue(objJson, "goalOverlayOffsetX", d.goalOverlayOffsetX);
+                p.goalOverlayWidth = ParseFloatValue(objJson, "goalOverlayWidth", d.goalOverlayWidth);
+                p.goalOverlayHeight = ParseFloatValue(objJson, "goalOverlayHeight", d.goalOverlayHeight);
+                p.animationLogoWidth = ParseFloatValue(objJson, "animationLogoWidth", d.animationLogoWidth);
+                p.animationLogoHeight = ParseFloatValue(objJson, "animationLogoHeight", d.animationLogoHeight);
+
+                // Section sizes and colours. A zero width is never valid, so it falls back too.
+                p.leagueLogoSectionWidth = ParseFloatValue(objJson, "leagueLogoSectionWidth", d.leagueLogoSectionWidth);
+                if (p.leagueLogoSectionWidth <= 0f) p.leagueLogoSectionWidth = d.leagueLogoSectionWidth;
+                p.leagueLogoSectionColorHex = ParseStringValue(objJson, "leagueLogoSectionColorHex", d.leagueLogoSectionColorHex);
+                p.leagueLogoSectionBorderColorHex = ParseStringValue(objJson, "leagueLogoSectionBorderColorHex", d.leagueLogoSectionBorderColorHex);
+                p.periodBoxWidth = ParseFloatValue(objJson, "periodBoxWidth", d.periodBoxWidth);
+                if (p.periodBoxWidth <= 0f) p.periodBoxWidth = d.periodBoxWidth;
+                p.periodBoxColorHex = ParseStringValue(objJson, "periodBoxColorHex", d.periodBoxColorHex);
+                p.periodBoxBorderColorHex = ParseStringValue(objJson, "periodBoxBorderColorHex", d.periodBoxBorderColorHex);
+                p.periodTextColorHex = ParseStringValue(objJson, "periodTextColorHex", d.periodTextColorHex);
+                p.timeBoxWidth = ParseFloatValue(objJson, "timeBoxWidth", d.timeBoxWidth);
+                if (p.timeBoxWidth <= 0f) p.timeBoxWidth = d.timeBoxWidth;
+                p.timeBoxColorHex = ParseStringValue(objJson, "timeBoxColorHex", d.timeBoxColorHex);
+                p.timeBoxBorderColorHex = ParseStringValue(objJson, "timeBoxBorderColorHex", d.timeBoxBorderColorHex);
+                p.timeTextColorHex = ParseStringValue(objJson, "timeTextColorHex", d.timeTextColorHex);
+
+                p.statPopupSlideDistance = ParseFloatValue(objJson, "statPopupSlideDistance", d.statPopupSlideDistance);
+                p.lineupPopupSlideDistance = ParseFloatValue(objJson, "lineupPopupSlideDistance", d.lineupPopupSlideDistance);
+                p.scoringSummarySlideDistance = ParseFloatValue(objJson, "scoringSummarySlideDistance", d.scoringSummarySlideDistance);
+                p.periodSummarySlideDistance = ParseFloatValue(objJson, "periodSummarySlideDistance", d.periodSummarySlideDistance);
+                p.statPopupWidth = ParseFloatValue(objJson, "statPopupWidth", d.statPopupWidth);
+                p.statPopupHeight = ParseFloatValue(objJson, "statPopupHeight", d.statPopupHeight);
+                p.lineupPopupWidth = ParseFloatValue(objJson, "lineupPopupWidth", d.lineupPopupWidth);
+                p.lineupPopupHeight = ParseFloatValue(objJson, "lineupPopupHeight", d.lineupPopupHeight);
+                p.scoringSummaryWidth = ParseFloatValue(objJson, "scoringSummaryWidth", d.scoringSummaryWidth);
+                p.scoringSummaryHeight = ParseFloatValue(objJson, "scoringSummaryHeight", d.scoringSummaryHeight);
+                p.periodSummaryWidth = ParseFloatValue(objJson, "periodSummaryWidth", d.periodSummaryWidth);
+                p.periodSummaryHeight = ParseFloatValue(objJson, "periodSummaryHeight", d.periodSummaryHeight);
+                p.gameSummaryOffsetX = ParseFloatValue(objJson, "gameSummaryOffsetX", d.gameSummaryOffsetX);
+                p.gameSummaryOffsetY = ParseFloatValue(objJson, "gameSummaryOffsetY", d.gameSummaryOffsetY);
+                p.gameSummarySlideDistance = ParseFloatValue(objJson, "gameSummarySlideDistance", d.gameSummarySlideDistance);
+                p.gameSummaryWidth = ParseFloatValue(objJson, "gameSummaryWidth", d.gameSummaryWidth);
+                p.gameSummaryHeight = ParseFloatValue(objJson, "gameSummaryHeight", d.gameSummaryHeight);
+
+                presetList.Add(p);
+            }
+        }
+
+        // ---- tolerant JSON readers ----
+
+        // Returns the text of the array under "key" (brackets included), or null if absent.
+        private static string ExtractArray(string json, string key)
+        {
+            int valueStart = FindValueStart(json, key);
+            if (valueStart < 0 || valueStart >= json.Length || json[valueStart] != '[') return null;
+            int end = FindMatchingBracket(json, valueStart);
+            if (end < 0) return null;
+            return json.Substring(valueStart, end - valueStart + 1);
+        }
+
+        // Yields every top-level {...} object inside an array's text.
+        private static IEnumerable<string> EnumerateObjects(string arrayJson)
+        {
+            int searchStart = 1; // skip the opening bracket
             while (searchStart < arrayJson.Length)
             {
                 int objStart = arrayJson.IndexOf('{', searchStart);
-                if (objStart < 0) break;
-                
+                if (objStart < 0) yield break;
                 int objEnd = FindMatchingBrace(arrayJson, objStart);
-                if (objEnd < 0) break;
-                
-                string objJson = arrayJson.Substring(objStart, objEnd - objStart + 1);
-                TeamPreset preset = new TeamPreset();
-                
-                preset.presetName = ParseStringValue(objJson, "presetName");
-                if (string.IsNullOrEmpty(preset.presetName)) preset.presetName = "Preset";
-                
-                preset.teamName = ParseStringValue(objJson, "teamName");
-                if (string.IsNullOrEmpty(preset.teamName)) preset.teamName = "TEAM";
-                
-                preset.teamColorHex = ParseStringValue(objJson, "teamColorHex");
-                if (string.IsNullOrEmpty(preset.teamColorHex)) preset.teamColorHex = "#2E59C1";
-                
-                preset.teamTextColorHex = ParseStringValue(objJson, "teamTextColorHex");
-                if (string.IsNullOrEmpty(preset.teamTextColorHex)) preset.teamTextColorHex = "#FFFFFF";
-                
-                preset.borderColorHex = ParseStringValue(objJson, "borderColorHex");
-                if (string.IsNullOrEmpty(preset.borderColorHex)) preset.borderColorHex = "#1E3A8A";
-                
-                preset.gradientLeftColorHex = ParseStringValue(objJson, "gradientLeftColorHex");
-                if (string.IsNullOrEmpty(preset.gradientLeftColorHex)) preset.gradientLeftColorHex = "#FFFFFF";
-                
-                preset.gradientRightColorHex = ParseStringValue(objJson, "gradientRightColorHex");
-                if (string.IsNullOrEmpty(preset.gradientRightColorHex)) preset.gradientRightColorHex = "#000000";
-                
-                preset.logoFile = ParseStringValue(objJson, "logoFile");
-                if (string.IsNullOrEmpty(preset.logoFile)) preset.logoFile = "blueteamlogo.png";
-                
-                preset.logoWidth = ParseFloatValue(objJson, "logoWidth");
-                preset.logoHeight = ParseFloatValue(objJson, "logoHeight");
-                preset.logoOffsetX = ParseFloatValue(objJson, "logoOffsetX");
-                preset.logoOffsetY = ParseFloatValue(objJson, "logoOffsetY");
-                
-                preset.minimapPlayerColorHex = ParseStringValue(objJson, "minimapPlayerColorHex");
-                preset.minimapNumberColorHex = ParseStringValue(objJson, "minimapNumberColorHex");
-                // Empty strings are valid - means use team color/text color
-
-                preset.trlPresetName = ParseStringValue(objJson, "trlPresetName");
-                // Empty string is valid - means no linked ToasterReskinLoader preset
-
-                presetList.Add(preset);
-                
+                if (objEnd < 0) yield break;
+                yield return arrayJson.Substring(objStart, objEnd - objStart + 1);
                 searchStart = objEnd + 1;
             }
         }
-        
-        private void ParseSizePresets(string arrayJson, List<SizePreset> presetList)
-        {
-            // Find all preset objects in the array
-            int searchStart = 1; // Skip opening bracket
-            while (searchStart < arrayJson.Length)
-            {
-                int objStart = arrayJson.IndexOf('{', searchStart);
-                if (objStart < 0) break;
-                
-                int objEnd = FindMatchingBrace(arrayJson, objStart);
-                if (objEnd < 0) break;
-                
-                string objJson = arrayJson.Substring(objStart, objEnd - objStart + 1);
-                SizePreset preset = new SizePreset();
-                
-                preset.presetName = ParseStringValue(objJson, "presetName");
-                if (string.IsNullOrEmpty(preset.presetName)) preset.presetName = "Size Preset";
-                
-                preset.scoreboardX = ParseFloatValue(objJson, "scoreboardX");
-                preset.scoreboardY = ParseFloatValue(objJson, "scoreboardY");
-                preset.scoreboardScale = ParseFloatValue(objJson, "scoreboardScale");
-                preset.leagueLogoFile = ParseStringValue(objJson, "leagueLogoFile");
-                if (string.IsNullOrEmpty(preset.leagueLogoFile)) preset.leagueLogoFile = "nhl.png";
-                preset.leagueLogoOffsetX = ParseFloatValue(objJson, "leagueLogoOffsetX");
-                preset.leagueLogoOffsetY = ParseFloatValue(objJson, "leagueLogoOffsetY");
-                preset.leagueLogoWidth = ParseFloatValue(objJson, "leagueLogoWidth");
-                preset.leagueLogoHeight = ParseFloatValue(objJson, "leagueLogoHeight");
-                preset.lineupPopupOffsetY = ParseFloatValue(objJson, "lineupPopupOffsetY");
-                preset.lineupPopupOffsetX = ParseFloatValue(objJson, "lineupPopupOffsetX");
-                preset.blueStatPopupOffsetX = ParseFloatValue(objJson, "blueStatPopupOffsetX");
-                preset.redStatPopupOffsetX = ParseFloatValue(objJson, "redStatPopupOffsetX");
-                preset.statPopupOffsetY = ParseFloatValue(objJson, "statPopupOffsetY");
-                preset.scoringSummaryX = ParseFloatValue(objJson, "scoringSummaryX");
-                preset.scoringSummaryY = ParseFloatValue(objJson, "scoringSummaryY");
-                preset.scoringSummaryScale = ParseFloatValue(objJson, "scoringSummaryScale");
-                preset.periodSummaryX = ParseFloatValue(objJson, "periodSummaryX");
-                preset.periodSummaryY = ParseFloatValue(objJson, "periodSummaryY");
-                preset.periodSummaryScale = ParseFloatValue(objJson, "periodSummaryScale");
-                preset.goalOverlayOffsetX = ParseFloatValue(objJson, "goalOverlayOffsetX");
-                preset.goalOverlayWidth = ParseFloatValue(objJson, "goalOverlayWidth");
-                preset.goalOverlayHeight = ParseFloatValue(objJson, "goalOverlayHeight");
-                preset.animationLogoWidth = ParseFloatValue(objJson, "animationLogoWidth");
-                preset.animationLogoHeight = ParseFloatValue(objJson, "animationLogoHeight");
-                // Section customization fields (with defaults if not present)
-                preset.leagueLogoSectionWidth = ParseFloatValue(objJson, "leagueLogoSectionWidth");
-                if (preset.leagueLogoSectionWidth == 0f) preset.leagueLogoSectionWidth = 20f;
-                preset.leagueLogoSectionColorHex = ParseStringValue(objJson, "leagueLogoSectionColorHex");
-                if (string.IsNullOrEmpty(preset.leagueLogoSectionColorHex)) preset.leagueLogoSectionColorHex = "#262626";
-                preset.leagueLogoSectionBorderColorHex = ParseStringValue(objJson, "leagueLogoSectionBorderColorHex");
-                if (string.IsNullOrEmpty(preset.leagueLogoSectionBorderColorHex)) preset.leagueLogoSectionBorderColorHex = "#1A1A1A";
-                
-                preset.periodBoxWidth = ParseFloatValue(objJson, "periodBoxWidth");
-                if (preset.periodBoxWidth == 0f) preset.periodBoxWidth = 80f;
-                preset.periodBoxColorHex = ParseStringValue(objJson, "periodBoxColorHex");
-                if (string.IsNullOrEmpty(preset.periodBoxColorHex)) preset.periodBoxColorHex = "#1A1A1A";
-                preset.periodBoxBorderColorHex = ParseStringValue(objJson, "periodBoxBorderColorHex");
-                if (string.IsNullOrEmpty(preset.periodBoxBorderColorHex)) preset.periodBoxBorderColorHex = "#0D0D0D";
-                preset.periodTextColorHex = ParseStringValue(objJson, "periodTextColorHex");
-                if (string.IsNullOrEmpty(preset.periodTextColorHex)) preset.periodTextColorHex = "#FFFFFF";
-                
-                preset.timeBoxWidth = ParseFloatValue(objJson, "timeBoxWidth");
-                if (preset.timeBoxWidth == 0f) preset.timeBoxWidth = 120f;
-                preset.timeBoxColorHex = ParseStringValue(objJson, "timeBoxColorHex");
-                if (string.IsNullOrEmpty(preset.timeBoxColorHex)) preset.timeBoxColorHex = "#4D4D4D";
-                preset.timeBoxBorderColorHex = ParseStringValue(objJson, "timeBoxBorderColorHex");
-                if (string.IsNullOrEmpty(preset.timeBoxBorderColorHex)) preset.timeBoxBorderColorHex = "#333333";
-                preset.timeTextColorHex = ParseStringValue(objJson, "timeTextColorHex");
-                if (string.IsNullOrEmpty(preset.timeTextColorHex)) preset.timeTextColorHex = "#FFFFFF";
-                
-                preset.statPopupSlideDistance = ParseFloatValue(objJson, "statPopupSlideDistance");
-                preset.lineupPopupSlideDistance = ParseFloatValue(objJson, "lineupPopupSlideDistance");
-                preset.scoringSummarySlideDistance = ParseFloatValue(objJson, "scoringSummarySlideDistance");
-                preset.periodSummarySlideDistance = ParseFloatValue(objJson, "periodSummarySlideDistance");
-                preset.statPopupWidth = ParseFloatValue(objJson, "statPopupWidth");
-                preset.statPopupHeight = ParseFloatValue(objJson, "statPopupHeight");
-                preset.lineupPopupWidth = ParseFloatValue(objJson, "lineupPopupWidth");
-                preset.lineupPopupHeight = ParseFloatValue(objJson, "lineupPopupHeight");
-                preset.scoringSummaryWidth = ParseFloatValue(objJson, "scoringSummaryWidth");
-                preset.scoringSummaryHeight = ParseFloatValue(objJson, "scoringSummaryHeight");
-                preset.periodSummaryWidth = ParseFloatValue(objJson, "periodSummaryWidth");
-                preset.periodSummaryHeight = ParseFloatValue(objJson, "periodSummaryHeight");
-                preset.gameSummaryOffsetX = ParseFloatValue(objJson, "gameSummaryOffsetX");
-                preset.gameSummaryOffsetY = ParseFloatValue(objJson, "gameSummaryOffsetY");
-                preset.gameSummarySlideDistance = ParseFloatValue(objJson, "gameSummarySlideDistance");
-                preset.gameSummaryWidth = ParseFloatValue(objJson, "gameSummaryWidth");
-                preset.gameSummaryHeight = ParseFloatValue(objJson, "gameSummaryHeight");
-                
-                presetList.Add(preset);
-                
-                searchStart = objEnd + 1;
-            }
-        }
-        
-        private int FindMatchingBrace(string json, int startPos)
+
+        private static int FindMatchingBrace(string json, int startPos)
         {
             int depth = 0;
+            bool inString = false;
             for (int i = startPos; i < json.Length; i++)
             {
-                if (json[i] == '{') depth++;
-                else if (json[i] == '}')
+                char c = json[i];
+                if (inString)
+                {
+                    if (c == '\\') i++;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"') inString = true;
+                else if (c == '{') depth++;
+                else if (c == '}')
                 {
                     depth--;
                     if (depth == 0) return i;
@@ -172,33 +288,142 @@ namespace CustomScoreboard.UI
             }
             return -1;
         }
-        
-        private string ParseStringValue(string json, string key)
+
+        private static int FindMatchingBracket(string json, int startPos)
         {
-            string searchKey = $"\"{key}\": \"";
-            int start = json.IndexOf(searchKey);
-            if (start < 0) return "";
-            start += searchKey.Length;
-            int end = json.IndexOf('"', start);
-            if (end < 0) return "";
-            return json.Substring(start, end - start);
+            int depth = 0;
+            bool inString = false;
+            for (int i = startPos; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (inString)
+                {
+                    if (c == '\\') i++;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"') inString = true;
+                else if (c == '[') depth++;
+                else if (c == ']')
+                {
+                    depth--;
+                    if (depth == 0) return i;
+                }
+            }
+            return -1;
         }
-        
-        private float ParseFloatValue(string json, string key)
+
+        // Index of the first character of the value for "key", or -1. The leading quote in the
+        // pattern keeps "logoWidth" from matching inside "leagueLogoWidth"; the \s* on either
+        // side of the colon is what makes hand-edited and minified files parse.
+        private static int FindValueStart(string json, string key)
         {
-            string searchKey = $"\"{key}\": ";
-            int start = json.IndexOf(searchKey);
-            if (start < 0) return 0f;
-            start += searchKey.Length;
+            var m = Regex.Match(json, "\"" + Regex.Escape(key) + "\"\\s*:\\s*");
+            return m.Success ? m.Index + m.Length : -1;
+        }
+
+        private static bool TryParseStringValue(string json, string key, out string value)
+        {
+            value = null;
+            int start = FindValueStart(json, key);
+            if (start < 0 || start >= json.Length || json[start] != '"') return false;
+
+            var sb = new StringBuilder();
+            for (int i = start + 1; i < json.Length; i++)
+            {
+                char c = json[i];
+                if (c == '\\' && i + 1 < json.Length)
+                {
+                    char n = json[++i];
+                    switch (n)
+                    {
+                        case 'n': sb.Append('\n'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 't': sb.Append('\t'); break;
+                        default: sb.Append(n); break; // \" \\ \/
+                    }
+                    continue;
+                }
+                if (c == '"')
+                {
+                    value = sb.ToString();
+                    return true;
+                }
+                sb.Append(c);
+            }
+            return false;
+        }
+
+        private static string ParseStringValue(string json, string key, string fallback)
+        {
+            string value;
+            return TryParseStringValue(json, key, out value) ? value : fallback;
+        }
+
+        private static float ParseFloatValue(string json, string key, float fallback)
+        {
+            int start = FindValueStart(json, key);
+            if (start < 0 || start >= json.Length) return fallback;
+
+            // A quoted number ("1.5") is accepted too.
+            if (json[start] == '"')
+            {
+                string quoted;
+                if (!TryParseStringValue(json, key, out quoted)) return fallback;
+                return ParseFloatToken(quoted, fallback);
+            }
+
             int end = start;
-            while (end < json.Length && (char.IsDigit(json[end]) || json[end] == '.' || json[end] == '-'))
-                end++;
-            if (end <= start) return 0f;
-            string valueStr = json.Substring(start, end - start);
+            while (end < json.Length)
+            {
+                char c = json[end];
+                if (char.IsDigit(c) || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E')
+                {
+                    end++;
+                    continue;
+                }
+                // Legacy comma-decimal files ("scale": 1,68): a comma directly followed by a
+                // digit is a decimal separator. A comma followed by whitespace, a quote or a
+                // brace is the field separator and ends the number.
+                if (c == ',' && end > start && end + 1 < json.Length && char.IsDigit(json[end + 1]))
+                {
+                    end++;
+                    continue;
+                }
+                break;
+            }
+            if (end <= start) return fallback;
+            return ParseFloatToken(json.Substring(start, end - start), fallback);
+        }
+
+        private static float ParseFloatToken(string token, float fallback)
+        {
+            if (string.IsNullOrEmpty(token)) return fallback;
+            token = token.Trim().Replace(',', '.');
             float result;
-            if (float.TryParse(valueStr, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out result))
+            if (float.TryParse(token, NumberStyles.Float, CultureInfo.InvariantCulture, out result)
+                && !float.IsNaN(result) && !float.IsInfinity(result))
                 return result;
-            return 0f;
+            return fallback;
+        }
+
+        private static int ParseIntValue(string json, string key, int fallback)
+        {
+            float f = ParseFloatValue(json, key, fallback);
+            return Mathf.RoundToInt(f);
+        }
+
+        // ========== SAVING ==========
+
+        // Invariant-culture float, shortest round-trip form ("1.68", not "1,68" or "1.680000").
+        private static string F(float value)
+        {
+            return value.ToString("R", CultureInfo.InvariantCulture);
+        }
+
+        private static string Q(string value)
+        {
+            return "\"" + EscapeJson(value ?? "") + "\"";
         }
 
         private void SavePresetsConfig(PresetsConfig presets, string customPath = null)
@@ -215,125 +440,133 @@ namespace CustomScoreboard.UI
                     Directory.CreateDirectory(ScoreboardPaths.ConfigDir);
                     configPath = ScoreboardPaths.PresetsPath;
                 }
-                
-                // Filter out workshop presets - only save Built-in presets unless this is a custom export path
+
+                // The user's own file never holds workshop presets: those are re-read from the
+                // pack folders on every start. An export path writes exactly what it is given.
                 var teamPresetsToSave = presets.teamPresets;
                 var sizePresetsToSave = presets.sizePresets;
-                
                 if (customPath == null)
                 {
-                    // When saving to main config, exclude workshop presets
                     teamPresetsToSave = presets.teamPresets.Where(p => string.IsNullOrEmpty(p.packName) || p.packName == "Built-in").ToList();
                     sizePresetsToSave = presets.sizePresets.Where(p => string.IsNullOrEmpty(p.packName) || p.packName == "Built-in").ToList();
-                    Debug.Log($"[Scoreboard] Saving presets (filtered): {teamPresetsToSave.Count} team presets, {sizePresetsToSave.Count} size presets");
                 }
-                
-                // Manually build JSON since Unity's JsonUtility doesn't handle nested arrays well
-                var sb = new System.Text.StringBuilder();
+
+                var sb = new StringBuilder();
                 sb.AppendLine("{");
-                
-                // Team presets (single list for all teams)
+                sb.AppendLine("  \"formatVersion\": " + PresetsConfig.CurrentFormatVersion + ",");
+
                 sb.AppendLine("  \"teamPresets\": [");
                 for (int i = 0; i < teamPresetsToSave.Count; i++)
                 {
-                    var preset = teamPresetsToSave[i];
+                    var p = teamPresetsToSave[i];
                     sb.AppendLine("    {");
-                    sb.AppendLine($"      \"presetName\": \"{EscapeJson(preset.presetName ?? "Preset")}\",");
-                    sb.AppendLine($"      \"teamName\": \"{EscapeJson(preset.teamName ?? "TEAM")}\",");
-                    sb.AppendLine($"      \"teamColorHex\": \"{preset.teamColorHex ?? "#2E59C1"}\",");
-                    sb.AppendLine($"      \"teamTextColorHex\": \"{preset.teamTextColorHex ?? "#FFFFFF"}\",");
-                    sb.AppendLine($"      \"borderColorHex\": \"{preset.borderColorHex ?? "#1E3A8A"}\",");
-                    sb.AppendLine($"      \"gradientLeftColorHex\": \"{preset.gradientLeftColorHex ?? "#FFFFFF"}\",");
-                    sb.AppendLine($"      \"gradientRightColorHex\": \"{preset.gradientRightColorHex ?? "#000000"}\",");
-                    sb.AppendLine($"      \"logoFile\": \"{EscapeJson(preset.logoFile ?? "blueteamlogo.png")}\",");
-                    sb.AppendLine($"      \"logoWidth\": {preset.logoWidth},");
-                    sb.AppendLine($"      \"logoHeight\": {preset.logoHeight},");
-                    sb.AppendLine($"      \"logoOffsetX\": {preset.logoOffsetX},");
-                    sb.AppendLine($"      \"logoOffsetY\": {preset.logoOffsetY},");
-                    sb.AppendLine($"      \"minimapPlayerColorHex\": \"{preset.minimapPlayerColorHex ?? ""}\",");
-                    sb.AppendLine($"      \"minimapNumberColorHex\": \"{preset.minimapNumberColorHex ?? ""}\",");
-                    sb.AppendLine($"      \"trlPresetName\": \"{EscapeJson(preset.trlPresetName ?? "")}\"");
+                    sb.AppendLine("      \"presetName\": " + Q(p.presetName ?? "Preset") + ",");
+                    sb.AppendLine("      \"teamName\": " + Q(p.teamName ?? "TEAM") + ",");
+                    sb.AppendLine("      \"teamColorHex\": " + Q(p.teamColorHex ?? "#2E59C1") + ",");
+                    sb.AppendLine("      \"teamTextColorHex\": " + Q(p.teamTextColorHex ?? "#FFFFFF") + ",");
+                    sb.AppendLine("      \"borderColorHex\": " + Q(p.borderColorHex ?? "#1E3A8A") + ",");
+                    sb.AppendLine("      \"gradientLeftColorHex\": " + Q(p.gradientLeftColorHex ?? "#FFFFFF") + ",");
+                    sb.AppendLine("      \"gradientRightColorHex\": " + Q(p.gradientRightColorHex ?? "#000000") + ",");
+                    sb.AppendLine("      \"logoFile\": " + Q(p.logoFile ?? "blueteamlogo.png") + ",");
+                    sb.AppendLine("      \"logoWidth\": " + F(p.logoWidth) + ",");
+                    sb.AppendLine("      \"logoHeight\": " + F(p.logoHeight) + ",");
+                    sb.AppendLine("      \"logoOffsetX\": " + F(p.logoOffsetX) + ",");
+                    sb.AppendLine("      \"logoOffsetY\": " + F(p.logoOffsetY) + ",");
+                    sb.AppendLine("      \"minimapPlayerColorHex\": " + Q(p.minimapPlayerColorHex) + ",");
+                    sb.AppendLine("      \"minimapNumberColorHex\": " + Q(p.minimapNumberColorHex) + ",");
+                    sb.AppendLine("      \"trlPresetName\": " + Q(p.trlPresetName));
                     sb.Append("    }");
                     if (i < teamPresetsToSave.Count - 1) sb.Append(",");
                     sb.AppendLine();
                 }
-                sb.AppendLine("  ]");
-                
-                // Size presets
-                sb.AppendLine("  ,");
+                sb.AppendLine("  ],");
+
                 sb.AppendLine("  \"sizePresets\": [");
                 for (int i = 0; i < sizePresetsToSave.Count; i++)
                 {
-                    var preset = sizePresetsToSave[i];
+                    var p = sizePresetsToSave[i];
                     sb.AppendLine("    {");
-                    sb.AppendLine($"      \"presetName\": \"{EscapeJson(preset.presetName ?? "Size Preset")}\",");
-                    sb.AppendLine($"      \"scoreboardX\": {preset.scoreboardX},");
-                    sb.AppendLine($"      \"scoreboardY\": {preset.scoreboardY},");
-                    sb.AppendLine($"      \"scoreboardScale\": {preset.scoreboardScale},");
-                    sb.AppendLine($"      \"leagueLogoFile\": \"{EscapeJson(preset.leagueLogoFile ?? "nhl.png")}\",");
-                    sb.AppendLine($"      \"leagueLogoOffsetX\": {preset.leagueLogoOffsetX},");
-                    sb.AppendLine($"      \"leagueLogoOffsetY\": {preset.leagueLogoOffsetY},");
-                    sb.AppendLine($"      \"leagueLogoWidth\": {preset.leagueLogoWidth},");
-                    sb.AppendLine($"      \"leagueLogoHeight\": {preset.leagueLogoHeight},");
-                    sb.AppendLine($"      \"lineupPopupOffsetY\": {preset.lineupPopupOffsetY},");
-                    sb.AppendLine($"      \"lineupPopupOffsetX\": {preset.lineupPopupOffsetX},");
-                    sb.AppendLine($"      \"blueStatPopupOffsetX\": {preset.blueStatPopupOffsetX},");
-                    sb.AppendLine($"      \"redStatPopupOffsetX\": {preset.redStatPopupOffsetX},");
-                    sb.AppendLine($"      \"statPopupOffsetY\": {preset.statPopupOffsetY},");
-                    sb.AppendLine($"      \"scoringSummaryX\": {preset.scoringSummaryX},");
-                    sb.AppendLine($"      \"scoringSummaryY\": {preset.scoringSummaryY},");
-                    sb.AppendLine($"      \"scoringSummaryScale\": {preset.scoringSummaryScale},");
-                    sb.AppendLine($"      \"periodSummaryX\": {preset.periodSummaryX},");
-                    sb.AppendLine($"      \"periodSummaryY\": {preset.periodSummaryY},");
-                    sb.AppendLine($"      \"periodSummaryScale\": {preset.periodSummaryScale},");
-                    sb.AppendLine($"      \"goalOverlayOffsetX\": {preset.goalOverlayOffsetX},");
-                    sb.AppendLine($"      \"goalOverlayWidth\": {preset.goalOverlayWidth},");
-                    sb.AppendLine($"      \"goalOverlayHeight\": {preset.goalOverlayHeight},");
-                    sb.AppendLine($"      \"animationLogoWidth\": {preset.animationLogoWidth},");
-                    sb.AppendLine($"      \"animationLogoHeight\": {preset.animationLogoHeight},");
-                    sb.AppendLine($"      \"statPopupSlideDistance\": {preset.statPopupSlideDistance},");
-                    sb.AppendLine($"      \"lineupPopupSlideDistance\": {preset.lineupPopupSlideDistance},");
-                    sb.AppendLine($"      \"scoringSummarySlideDistance\": {preset.scoringSummarySlideDistance},");
-                    sb.AppendLine($"      \"periodSummarySlideDistance\": {preset.periodSummarySlideDistance},");
-                    sb.AppendLine($"      \"statPopupWidth\": {preset.statPopupWidth},");
-                    sb.AppendLine($"      \"statPopupHeight\": {preset.statPopupHeight},");
-                    sb.AppendLine($"      \"lineupPopupWidth\": {preset.lineupPopupWidth},");
-                    sb.AppendLine($"      \"lineupPopupHeight\": {preset.lineupPopupHeight},");
-                    sb.AppendLine($"      \"scoringSummaryWidth\": {preset.scoringSummaryWidth},");
-                    sb.AppendLine($"      \"scoringSummaryHeight\": {preset.scoringSummaryHeight},");
-                    sb.AppendLine($"      \"periodSummaryWidth\": {preset.periodSummaryWidth},");
-                    sb.AppendLine($"      \"periodSummaryHeight\": {preset.periodSummaryHeight},");
-                    sb.AppendLine($"      \"gameSummaryOffsetX\": {preset.gameSummaryOffsetX},");
-                    sb.AppendLine($"      \"gameSummaryOffsetY\": {preset.gameSummaryOffsetY},");
-                    sb.AppendLine($"      \"gameSummarySlideDistance\": {preset.gameSummarySlideDistance},");
-                    sb.AppendLine($"      \"gameSummaryWidth\": {preset.gameSummaryWidth},");
-                    sb.AppendLine($"      \"gameSummaryHeight\": {preset.gameSummaryHeight}");
+                    sb.AppendLine("      \"presetName\": " + Q(p.presetName ?? "Size Preset") + ",");
+                    sb.AppendLine("      \"scoreboardX\": " + F(p.scoreboardX) + ",");
+                    sb.AppendLine("      \"scoreboardY\": " + F(p.scoreboardY) + ",");
+                    sb.AppendLine("      \"scoreboardScale\": " + F(p.scoreboardScale) + ",");
+                    sb.AppendLine("      \"leagueLogoFile\": " + Q(p.leagueLogoFile ?? "nhl.png") + ",");
+                    sb.AppendLine("      \"leagueLogoOffsetX\": " + F(p.leagueLogoOffsetX) + ",");
+                    sb.AppendLine("      \"leagueLogoOffsetY\": " + F(p.leagueLogoOffsetY) + ",");
+                    sb.AppendLine("      \"leagueLogoWidth\": " + F(p.leagueLogoWidth) + ",");
+                    sb.AppendLine("      \"leagueLogoHeight\": " + F(p.leagueLogoHeight) + ",");
+                    sb.AppendLine("      \"leagueLogoSectionWidth\": " + F(p.leagueLogoSectionWidth) + ",");
+                    sb.AppendLine("      \"leagueLogoSectionColorHex\": " + Q(p.leagueLogoSectionColorHex) + ",");
+                    sb.AppendLine("      \"leagueLogoSectionBorderColorHex\": " + Q(p.leagueLogoSectionBorderColorHex) + ",");
+                    sb.AppendLine("      \"periodBoxWidth\": " + F(p.periodBoxWidth) + ",");
+                    sb.AppendLine("      \"periodBoxColorHex\": " + Q(p.periodBoxColorHex) + ",");
+                    sb.AppendLine("      \"periodBoxBorderColorHex\": " + Q(p.periodBoxBorderColorHex) + ",");
+                    sb.AppendLine("      \"periodTextColorHex\": " + Q(p.periodTextColorHex) + ",");
+                    sb.AppendLine("      \"timeBoxWidth\": " + F(p.timeBoxWidth) + ",");
+                    sb.AppendLine("      \"timeBoxColorHex\": " + Q(p.timeBoxColorHex) + ",");
+                    sb.AppendLine("      \"timeBoxBorderColorHex\": " + Q(p.timeBoxBorderColorHex) + ",");
+                    sb.AppendLine("      \"timeTextColorHex\": " + Q(p.timeTextColorHex) + ",");
+                    sb.AppendLine("      \"lineupPopupOffsetY\": " + F(p.lineupPopupOffsetY) + ",");
+                    sb.AppendLine("      \"lineupPopupOffsetX\": " + F(p.lineupPopupOffsetX) + ",");
+                    sb.AppendLine("      \"blueStatPopupOffsetX\": " + F(p.blueStatPopupOffsetX) + ",");
+                    sb.AppendLine("      \"redStatPopupOffsetX\": " + F(p.redStatPopupOffsetX) + ",");
+                    sb.AppendLine("      \"statPopupOffsetY\": " + F(p.statPopupOffsetY) + ",");
+                    sb.AppendLine("      \"scoringSummaryX\": " + F(p.scoringSummaryX) + ",");
+                    sb.AppendLine("      \"scoringSummaryY\": " + F(p.scoringSummaryY) + ",");
+                    sb.AppendLine("      \"scoringSummaryScale\": " + F(p.scoringSummaryScale) + ",");
+                    sb.AppendLine("      \"periodSummaryX\": " + F(p.periodSummaryX) + ",");
+                    sb.AppendLine("      \"periodSummaryY\": " + F(p.periodSummaryY) + ",");
+                    sb.AppendLine("      \"periodSummaryScale\": " + F(p.periodSummaryScale) + ",");
+                    sb.AppendLine("      \"goalOverlayOffsetX\": " + F(p.goalOverlayOffsetX) + ",");
+                    sb.AppendLine("      \"goalOverlayWidth\": " + F(p.goalOverlayWidth) + ",");
+                    sb.AppendLine("      \"goalOverlayHeight\": " + F(p.goalOverlayHeight) + ",");
+                    sb.AppendLine("      \"animationLogoWidth\": " + F(p.animationLogoWidth) + ",");
+                    sb.AppendLine("      \"animationLogoHeight\": " + F(p.animationLogoHeight) + ",");
+                    sb.AppendLine("      \"statPopupSlideDistance\": " + F(p.statPopupSlideDistance) + ",");
+                    sb.AppendLine("      \"lineupPopupSlideDistance\": " + F(p.lineupPopupSlideDistance) + ",");
+                    sb.AppendLine("      \"scoringSummarySlideDistance\": " + F(p.scoringSummarySlideDistance) + ",");
+                    sb.AppendLine("      \"periodSummarySlideDistance\": " + F(p.periodSummarySlideDistance) + ",");
+                    sb.AppendLine("      \"statPopupWidth\": " + F(p.statPopupWidth) + ",");
+                    sb.AppendLine("      \"statPopupHeight\": " + F(p.statPopupHeight) + ",");
+                    sb.AppendLine("      \"lineupPopupWidth\": " + F(p.lineupPopupWidth) + ",");
+                    sb.AppendLine("      \"lineupPopupHeight\": " + F(p.lineupPopupHeight) + ",");
+                    sb.AppendLine("      \"scoringSummaryWidth\": " + F(p.scoringSummaryWidth) + ",");
+                    sb.AppendLine("      \"scoringSummaryHeight\": " + F(p.scoringSummaryHeight) + ",");
+                    sb.AppendLine("      \"periodSummaryWidth\": " + F(p.periodSummaryWidth) + ",");
+                    sb.AppendLine("      \"periodSummaryHeight\": " + F(p.periodSummaryHeight) + ",");
+                    sb.AppendLine("      \"gameSummaryOffsetX\": " + F(p.gameSummaryOffsetX) + ",");
+                    sb.AppendLine("      \"gameSummaryOffsetY\": " + F(p.gameSummaryOffsetY) + ",");
+                    sb.AppendLine("      \"gameSummarySlideDistance\": " + F(p.gameSummarySlideDistance) + ",");
+                    sb.AppendLine("      \"gameSummaryWidth\": " + F(p.gameSummaryWidth) + ",");
+                    sb.AppendLine("      \"gameSummaryHeight\": " + F(p.gameSummaryHeight));
                     sb.Append("    }");
                     if (i < sizePresetsToSave.Count - 1) sb.Append(",");
                     sb.AppendLine();
                 }
                 sb.AppendLine("  ]");
                 sb.AppendLine("}");
-                
-                string json = sb.ToString();
-                File.WriteAllText(configPath, json);
-                Debug.Log("[Scoreboard] Presets saved");
+
+                File.WriteAllText(configPath, sb.ToString());
+                Debug.Log("[Scoreboard] Presets saved" + (customPath != null ? " to " + customPath : ""));
             }
             catch (Exception e)
             {
-                Debug.LogError($"[Scoreboard] Failed to save presets: " + e);
+                Debug.LogError("[Scoreboard] Failed to save presets: " + e);
             }
         }
-        
-        private string EscapeJson(string str)
+
+        private static string EscapeJson(string str)
         {
-            if (string.IsNullOrEmpty(str)) return str;
-            return str.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r");
+            if (string.IsNullOrEmpty(str)) return str ?? "";
+            return str.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\n", "\\n").Replace("\r", "\\r").Replace("\t", "\\t");
         }
+
+        // ========== DEFAULTS ==========
 
         private void InitializeDefaultPresets(PresetsConfig presets)
         {
-            // Only initialize if presets are empty
+            presets.formatVersion = PresetsConfig.CurrentFormatVersion;
+
             if (presets.teamPresets.Count == 0)
             {
                 presets.teamPresets.Add(new TeamPreset
@@ -351,7 +584,7 @@ namespace CustomScoreboard.UI
                     logoOffsetX = 93f,
                     logoOffsetY = -37f
                 });
-                
+
                 presets.teamPresets.Add(new TeamPreset
                 {
                     presetName = "PPHL Home",
@@ -368,8 +601,7 @@ namespace CustomScoreboard.UI
                     logoOffsetY = -37f
                 });
             }
-            
-            // Initialize default size presets if empty
+
             if (presets.sizePresets.Count == 0)
             {
                 presets.sizePresets.Add(new SizePreset
@@ -379,8 +611,8 @@ namespace CustomScoreboard.UI
                     scoreboardY = 40,
                     scoreboardScale = 1.68f,
                     leagueLogoFile = "PPHL.png",
-                    leagueLogoOffsetX = -101,
-                    leagueLogoOffsetY = -4,
+                    leagueLogoOffsetX = 0,
+                    leagueLogoOffsetY = 0,
                     leagueLogoWidth = 50,
                     leagueLogoHeight = 55,
                     lineupPopupOffsetY = 80,

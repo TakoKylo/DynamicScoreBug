@@ -7,87 +7,64 @@ namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager
     {
-        private void BuildPresetsTab(VisualElement container)
+        private void BuildPresetsTab(UITK.VisualElement container)
         {
-            // ======================
-            // TEAM PRESETS
-            // ======================
-            AddSection(container, "TEAM PRESETS");
-            
-            _teamPresetsContainer = new VisualElement();
-            container.Add(_teamPresetsContainer);
-            
-            _presetRowsRoot = new VisualElement();
-            _teamPresetsContainer.Add(_presetRowsRoot);
-            
-            RefreshPresetRows();
-            
-            var addButtonsRow = new VisualElement
-            {
-                style =
-                {
-                    flexDirection = FlexDirection.Row,
-                    alignItems = Align.Center,
-                    height = 50,
-                    marginBottom = 22,
-                    marginTop = 10
-                }
-            };
-            
-            var addBlueButton = new UITK.Button(() => AddPresetRow(true, "New Team Preset"));
-            addBlueButton.text = "CREATE PRESET FROM BLUE SIDE";
-            addBlueButton.style.unityTextAlign = TextAnchor.MiddleCenter;
-            addBlueButton.style.height = 50;
-            addBlueButton.style.flexGrow = 1;
-            addBlueButton.style.marginRight = 6;
-            styleButton(addBlueButton);
-            addButtonsRow.Add(addBlueButton);
-            
-            var addRedButton = new UITK.Button(() => AddPresetRow(false, "New Team Preset"));
-            addRedButton.text = "CREATE PRESET FROM RED SIDE";
-            addRedButton.style.unityTextAlign = TextAnchor.MiddleCenter;
-            addRedButton.style.height = 50;
-            addRedButton.style.flexGrow = 1;
-            addRedButton.style.marginLeft = 6;
-            styleButton(addRedButton);
-            addButtonsRow.Add(addRedButton);
-            
-            _teamPresetsContainer.Add(addButtonsRow);
+            if (_presetsConfig == null) _presetsConfig = LoadPresetsConfig();
 
-            // ======================
-            // SIZE PRESETS
-            // ======================
-            AddSection(container, "SIZE PRESETS");
-            
-            _sizePresetsContainer = new VisualElement();
-            container.Add(_sizePresetsContainer);
-            
-            _sizePresetRowsRoot = new VisualElement();
-            _sizePresetsContainer.Add(_sizePresetRowsRoot);
-            
-            RefreshSizePresetRows();
-            
-            var addSizePresetRow = new VisualElement
-            {
-                style =
-                {
-                    flexDirection = FlexDirection.Row,
-                    alignItems = Align.Center,
-                    height = 50,
-                    marginBottom = 22,
-                    marginTop = 10
-                }
-            };
-            
-            var addSizePresetButton = new UITK.Button(() => AddSizePresetRow("New Size Preset"));
-            addSizePresetButton.text = "CREATE SIZE PRESET FROM CURRENT SETTINGS";
-            addSizePresetButton.style.unityTextAlign = TextAnchor.MiddleCenter;
-            addSizePresetButton.style.height = 50;
-            addSizePresetButton.style.flexGrow = 1;
-            styleButton(addSizePresetButton);
-            addSizePresetRow.Add(addSizePresetButton);
-            
-            _sizePresetsContainer.Add(addSizePresetRow);
+            // ---- Team presets ----
+            var teams = AddCfgSection(container, "Team presets",
+                "A saved team look: name, colours, borders, gradients and logo. LEFT applies it to the blue side, RIGHT to the red side."
+                + (Integration.ToasterReskinLoaderPresetSync.IsPresetSystemAvailable
+                    ? " The TRL picker links a ToasterReskinLoader preset that is applied to the same side."
+                    : ""));
+
+            var teamRows = new UITK.VisualElement();
+            teams.Add(teamRows);
+            BuildTeamPresetRows(teamRows);
+
+            var teamActions = new UITK.VisualElement();
+            teamActions.style.flexDirection = UITK.FlexDirection.Row;
+            teamActions.style.justifyContent = UITK.Justify.FlexEnd;
+            teamActions.style.marginTop = 4;
+            teamActions.style.marginBottom = 8;
+
+            var saveBlue = new UITK.Button(() => AddPresetRow(true, "New Team Preset")) { text = "Save left side as preset" };
+            ScorebugTheme.StyleCompactButton(saveBlue);
+            ScorebugTheme.AddButtonFlash(saveBlue);
+            teamActions.Add(saveBlue);
+
+            var saveRed = new UITK.Button(() => AddPresetRow(false, "New Team Preset")) { text = "Save right side as preset" };
+            ScorebugTheme.StyleCompactButton(saveRed);
+            ScorebugTheme.AddButtonFlash(saveRed);
+            teamActions.Add(saveRed);
+
+            teams.Add(teamActions);
+
+            // ---- Size presets ----
+            var sizes = AddCfgSection(container, "Size presets",
+                "A saved layout: position, scale, league logo, section widths and colours, popup and animation placement.");
+
+            var sizeRows = new UITK.VisualElement();
+            sizes.Add(sizeRows);
+            BuildSizePresetRows(sizeRows);
+
+            var sizeActions = new UITK.VisualElement();
+            sizeActions.style.flexDirection = UITK.FlexDirection.Row;
+            sizeActions.style.justifyContent = UITK.Justify.FlexEnd;
+            sizeActions.style.marginTop = 4;
+            sizeActions.style.marginBottom = 8;
+
+            var saveSize = new UITK.Button(() => AddSizePresetRow("New Size Preset")) { text = "Save current layout as preset" };
+            ScorebugTheme.StyleCompactButton(saveSize);
+            ScorebugTheme.AddButtonFlash(saveSize);
+            sizeActions.Add(saveSize);
+
+            sizes.Add(sizeActions);
+
+            // ---- Sharing ----
+            var share = AddCfgSection(container, "Sharing",
+                "Presets from subscribed workshop packs appear above under their pack name. Your own presets can be exported as a pack with EXPORT PACK in the footer.");
+            share.Add(MakeButtonRow("EXPORT PRESET PACK", "Pick presets and their logos, then upload the folder to the Steam Workshop", "Export", ShowExportPackDialog));
         }
     }
 }

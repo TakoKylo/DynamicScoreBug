@@ -8,327 +8,148 @@ namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager
     {
-        private void BuildAdvancedTab(VisualElement container)
+        // Colour rows all follow one shape: read the field, write it back, then run one of the
+        // save helpers. These wrappers keep the tab readable.
+        private void AddColorRow(UITK.VisualElement card, string title, string description,
+            string current, Action<string> set, Action after, bool allowEmpty = false)
         {
-            // Team settings
-            AddSection(container, "TEAM SETTINGS");
-            container.Add(MakeTextFieldRow("BLUE TEAM NAME", _config.blueTeamName, (value) => {
-                _config.blueTeamName = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-                Integration.ToasterReskinLoaderColorSync.SyncTeamNames(_config.blueTeamName, _config.redTeamName);
+            card.Add(MakeColorRow(title, description, current, hex =>
+            {
+                set(hex);
+                after();
+            }, allowEmpty));
+        }
+
+        private void AddSliderRow(UITK.VisualElement card, string title, string description,
+            float current, float min, float max, Action<float> set, Action after, string format = "0.##")
+        {
+            card.Add(MakeSliderRow(title, description, current, min, max, v =>
+            {
+                set(v);
+                after();
+            }, format));
+        }
+
+        private void BuildAdvancedTab(UITK.VisualElement container)
+        {
+            var c = _config;
+
+            // ---- Team names ----
+            var names = AddCfgSection(container, "Team names",
+                "Shown on the scorebug. Also pushed into ToasterReskinLoader for goal announcements, but only while SYNC TEAM COLORS AND NAMES is on under General.");
+
+            // Neither row calls SyncTeamNames directly any more. SaveAndRebuildScoreboard runs
+            // CreateCustomScoreboard, which pushes names to TRL from INSIDE the syncTeamColorsToTRL
+            // gate. Calling it straight from the row was both redundant and a bypass: editing a
+            // team name overwrote ToasterReskinLoader's names even with that toggle switched off,
+            // which is the one thing the toggle is supposed to prevent.
+            names.Add(MakeTextRow("BLUE TEAM NAME", "Left side", c.blueTeamName, value =>
+            {
+                c.blueTeamName = value;
+                SaveAndRebuildScoreboard();
             }));
-            container.Add(MakeTextFieldRow("RED TEAM NAME", _config.redTeamName, (value) => {
-                _config.redTeamName = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-                Integration.ToasterReskinLoaderColorSync.SyncTeamNames(_config.blueTeamName, _config.redTeamName);
-            }));
-            container.Add(MakeTextFieldRow("BLUE TEAM COLOR", _config.blueTeamColorHex, (value) => {
-                _config.blueTeamColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("RED TEAM COLOR", _config.redTeamColorHex, (value) => {
-                _config.redTeamColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("BLUE TEXT COLOR", _config.blueTeamTextColorHex, (value) => {
-                _config.blueTeamTextColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("RED TEXT COLOR", _config.redTeamTextColorHex, (value) => {
-                _config.redTeamTextColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("BLUE MINIMAP COLOR <size=12>leave empty for team color</size>", _config.blueMinimapPlayerColorHex, (value) => {
-                _config.blueMinimapPlayerColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
-            }));
-            container.Add(MakeTextFieldRow("RED MINIMAP COLOR <size=12>leave empty for team color</size>", _config.redMinimapPlayerColorHex, (value) => {
-                _config.redMinimapPlayerColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
-            }));
-            container.Add(MakeTextFieldRow("BLUE MINIMAP NUMBER COLOR <size=12>leave empty for text color</size>", _config.blueMinimapNumberColorHex, (value) => {
-                _config.blueMinimapNumberColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
-            }));
-            container.Add(MakeTextFieldRow("RED MINIMAP NUMBER COLOR <size=12>leave empty for text color</size>", _config.redMinimapNumberColorHex, (value) => {
-                _config.redMinimapNumberColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
+            names.Add(MakeTextRow("RED TEAM NAME", "Right side", c.redTeamName, value =>
+            {
+                c.redTeamName = value;
+                SaveAndRebuildScoreboard();
             }));
 
-            // Border settings
-            AddSection(container, "BORDERS & GRADIENTS");
+            // ---- Team colours ----
+            var colors = AddCfgSection(container, "Team colours", "Section fills and the text on them. Type a hex or PICK to open the picker.");
+            AddColorRow(colors, "BLUE TEAM COLOR", "Fill of the blue section (and, when synced, the blue team in TRL)", c.blueTeamColorHex, v => c.blueTeamColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(colors, "RED TEAM COLOR", "Fill of the red section (and, when synced, the red team in TRL)", c.redTeamColorHex, v => c.redTeamColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(colors, "BLUE TEXT COLOR", "Name, score and shots on the blue section", c.blueTeamTextColorHex, v => c.blueTeamTextColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(colors, "RED TEXT COLOR", "Name, score and shots on the red section", c.redTeamTextColorHex, v => c.redTeamTextColorHex = v, SaveAndRebuildScoreboard);
 
-            UITK.Slider borderSlider; UITK.TextField borderField;
-            container.Add(MakeSliderRow("BORDER WIDTH", _config.borderWidth, 0f, 10f, out borderSlider, out borderField, (value) => {
-                _config.borderWidth = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
+            // ---- Minimap numbers ----
+            var minimap = AddCfgSection(container, "Minimap numbers",
+                "Player numbers on the minimap, through ToasterReskinLoader. Leave empty to follow the team text colour. These only reach the minimap while SYNC MINIMAP NUMBER COLORS is on under General.");
+            AddColorRow(minimap, "BLUE MINIMAP NUMBER COLOR", "Empty = blue text colour", c.blueMinimapNumberColorHex, v => c.blueMinimapNumberColorHex = v, SaveAndApplyLight, true);
+            AddColorRow(minimap, "RED MINIMAP NUMBER COLOR", "Empty = red text colour", c.redMinimapNumberColorHex, v => c.redMinimapNumberColorHex = v, SaveAndApplyLight, true);
 
-            container.Add(MakeTextFieldRow("BLUE BORDER COLOR", _config.blueBorderColorHex, (value) => {
-                _config.blueBorderColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
+            // ---- Borders & gradients ----
+            var borders = AddCfgSection(container, "Borders & gradients");
+            AddSliderRow(borders, "BORDER WIDTH", "Outline around every section, in pixels", c.borderWidth, 0f, 10f, v => c.borderWidth = v, SaveAndRebuildScoreboard);
+            AddColorRow(borders, "BLUE BORDER COLOR", null, c.blueBorderColorHex, v => c.blueBorderColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(borders, "RED BORDER COLOR", null, c.redBorderColorHex, v => c.redBorderColorHex = v, SaveAndRebuildScoreboard);
+            borders.Add(MakeToggleRow("ENABLE GRADIENTS", "Fade each team section between its left and right colours", c.enableGradients, value =>
+            {
+                c.enableGradients = value;
+                SaveAndRebuildScoreboard();
             }));
-            container.Add(MakeTextFieldRow("RED BORDER COLOR", _config.redBorderColorHex, (value) => {
-                _config.redBorderColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
+            AddColorRow(borders, "BLUE GRADIENT LEFT", null, c.blueGradientLeftColorHex, v => c.blueGradientLeftColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(borders, "BLUE GRADIENT RIGHT", null, c.blueGradientRightColorHex, v => c.blueGradientRightColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(borders, "RED GRADIENT LEFT", null, c.redGradientLeftColorHex, v => c.redGradientLeftColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(borders, "RED GRADIENT RIGHT", null, c.redGradientRightColorHex, v => c.redGradientRightColorHex = v, SaveAndRebuildScoreboard);
 
-            container.Add(MakeToggleRow("ENABLE GRADIENTS", _config.enableGradients, (value) => {
-                _config.enableGradients = value;
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
+            // ---- Section styling ----
+            var sections = AddCfgSection(container, "Section styling", "The league logo strip between the teams, and the period and time boxes.");
+            AddSliderRow(sections, "LEAGUE LOGO SECTION WIDTH", "Width of the strip the league logo sits on", c.leagueLogoSectionWidth, 10f, 100f, v => c.leagueLogoSectionWidth = v, SaveAndRebuildScoreboard);
+            AddColorRow(sections, "LEAGUE SECTION COLOR", null, c.leagueLogoSectionColorHex, v => c.leagueLogoSectionColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(sections, "LEAGUE SECTION BORDER", null, c.leagueLogoSectionBorderColorHex, v => c.leagueLogoSectionBorderColorHex = v, SaveAndRebuildScoreboard);
+            AddSliderRow(sections, "PERIOD BOX WIDTH", null, c.periodBoxWidth, 40f, 200f, v => c.periodBoxWidth = v, SaveAndRebuildScoreboard);
+            AddColorRow(sections, "PERIOD BOX COLOR", null, c.periodBoxColorHex, v => c.periodBoxColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(sections, "PERIOD BOX BORDER", null, c.periodBoxBorderColorHex, v => c.periodBoxBorderColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(sections, "PERIOD TEXT COLOR", null, c.periodTextColorHex, v => c.periodTextColorHex = v, SaveAndRebuildScoreboard);
+            AddSliderRow(sections, "TIME BOX WIDTH", null, c.timeBoxWidth, 60f, 300f, v => c.timeBoxWidth = v, SaveAndRebuildScoreboard);
+            AddColorRow(sections, "TIME BOX COLOR", null, c.timeBoxColorHex, v => c.timeBoxColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(sections, "TIME BOX BORDER", null, c.timeBoxBorderColorHex, v => c.timeBoxBorderColorHex = v, SaveAndRebuildScoreboard);
+            AddColorRow(sections, "TIME TEXT COLOR", null, c.timeTextColorHex, v => c.timeTextColorHex = v, SaveAndRebuildScoreboard);
 
-            container.Add(MakeTextFieldRow("BLUE GRADIENT LEFT", _config.blueGradientLeftColorHex, (value) => {
-                _config.blueGradientLeftColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("BLUE GRADIENT RIGHT", _config.blueGradientRightColorHex, (value) => {
-                _config.blueGradientRightColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("RED GRADIENT LEFT", _config.redGradientLeftColorHex, (value) => {
-                _config.redGradientLeftColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("RED GRADIENT RIGHT", _config.redGradientRightColorHex, (value) => {
-                _config.redGradientRightColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-
-            // Section styling
-            AddSection(container, "SECTION STYLING");
-            
-            UITK.Slider leagueSecWidthSlider; UITK.TextField leagueSecWidthField;
-            container.Add(MakeSliderRow("LEAGUE LOGO SECTION WIDTH", _config.leagueLogoSectionWidth, 10f, 100f, out leagueSecWidthSlider, out leagueSecWidthField, (value) => {
-                _config.leagueLogoSectionWidth = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("LEAGUE SECTION COLOR", _config.leagueLogoSectionColorHex, (value) => {
-                _config.leagueLogoSectionColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("LEAGUE SECTION BORDER", _config.leagueLogoSectionBorderColorHex, (value) => {
-                _config.leagueLogoSectionBorderColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            
-            UITK.Slider periodWidthSlider; UITK.TextField periodWidthField;
-            container.Add(MakeSliderRow("PERIOD BOX WIDTH", _config.periodBoxWidth, 40f, 200f, out periodWidthSlider, out periodWidthField, (value) => {
-                _config.periodBoxWidth = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("PERIOD BOX COLOR", _config.periodBoxColorHex, (value) => {
-                _config.periodBoxColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("PERIOD BOX BORDER", _config.periodBoxBorderColorHex, (value) => {
-                _config.periodBoxBorderColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("PERIOD TEXT COLOR", _config.periodTextColorHex, (value) => {
-                _config.periodTextColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            
-            UITK.Slider timeWidthSlider; UITK.TextField timeWidthField;
-            container.Add(MakeSliderRow("TIME BOX WIDTH", _config.timeBoxWidth, 60f, 300f, out timeWidthSlider, out timeWidthField, (value) => {
-                _config.timeBoxWidth = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("TIME BOX COLOR", _config.timeBoxColorHex, (value) => {
-                _config.timeBoxColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("TIME BOX BORDER", _config.timeBoxBorderColorHex, (value) => {
-                _config.timeBoxBorderColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("TIME TEXT COLOR", _config.timeTextColorHex, (value) => {
-                _config.timeTextColorHex = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-
-            // Logo file selection
-            AddSection(container, "LOGO FILES");
+            // ---- Logo files ----
             var logoFiles = GetLogoFiles();
-            container.Add(MakeDropdownRow("LEAGUE LOGO FILE", _config.leagueLogoFile, logoFiles, (value) =>
+            var files = AddCfgSection(container, "Logo files", "PNG files in config/ModHub/Scoreboard/scorebuglogos. Workshop packs drop theirs in here too.");
+            files.Add(MakePickerRow("LEAGUE LOGO FILE", "Logo on the strip between the teams", logoFiles, c.leagueLogoFile, value =>
             {
-                _config.leagueLogoFile = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
+                c.leagueLogoFile = value;
+                SaveAndHotswapLogos();
             }));
-            container.Add(MakeDropdownRow("BLUE TEAM LOGO FILE", _config.blueTeamLogoFile, logoFiles, (value) =>
+            files.Add(MakePickerRow("BLUE TEAM LOGO FILE", null, logoFiles, c.blueTeamLogoFile, value =>
             {
-                _config.blueTeamLogoFile = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
+                c.blueTeamLogoFile = value;
+                SaveAndHotswapLogos();
             }));
-            container.Add(MakeDropdownRow("RED TEAM LOGO FILE", _config.redTeamLogoFile, logoFiles, (value) =>
+            files.Add(MakePickerRow("RED TEAM LOGO FILE", null, logoFiles, c.redTeamLogoFile, value =>
             {
-                _config.redTeamLogoFile = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
+                c.redTeamLogoFile = value;
+                SaveAndHotswapLogos();
             }));
 
-            // Logo positions (league logo is anchored to scorebug now; X/Y sliders removed.)
-            AddSection(container, "LOGO POSITIONS");
+            // ---- Logo positions ----
+            var positions = AddCfgSection(container, "Logo positions",
+                "The league logo is centred on its strip; X and Y nudge it from there. Team logos are placed from the top-left of their section.");
+            AddSliderRow(positions, "LEAGUE LOGO X", "Nudge right (+) or left (-) from the centre of the strip", c.leagueLogoOffsetX, -200f, 200f, v => c.leagueLogoOffsetX = v, SaveAndHotswapLogos);
+            AddSliderRow(positions, "LEAGUE LOGO Y", "Nudge down (+) or up (-) from the centre of the strip", c.leagueLogoOffsetY, -200f, 200f, v => c.leagueLogoOffsetY = v, SaveAndHotswapLogos);
+            AddSliderRow(positions, "BLUE LOGO X", null, c.blueLogoOffsetX, -1000f, 1000f, v => c.blueLogoOffsetX = v, SaveAndHotswapLogos);
+            AddSliderRow(positions, "BLUE LOGO Y", null, c.blueLogoOffsetY, -1000f, 1000f, v => c.blueLogoOffsetY = v, SaveAndHotswapLogos);
+            AddSliderRow(positions, "RED LOGO X", null, c.redLogoOffsetX, -1000f, 1000f, v => c.redLogoOffsetX = v, SaveAndHotswapLogos);
+            AddSliderRow(positions, "RED LOGO Y", null, c.redLogoOffsetY, -1000f, 1000f, v => c.redLogoOffsetY = v, SaveAndHotswapLogos);
 
-            UITK.Slider blueXSlider; UITK.TextField blueXField;
-            container.Add(MakeSliderRow("BLUE LOGO X", _config.blueLogoOffsetX, -1000f, 1000f, out blueXSlider, out blueXField, (value) =>
+            // ---- Logo sizes ----
+            var sizes = AddCfgSection(container, "Logo sizes", "In scorebug pixels, before the overall scale is applied.");
+            AddSliderRow(sizes, "LEAGUE LOGO WIDTH", null, c.leagueLogoWidth, 20f, 400f, v => c.leagueLogoWidth = v, SaveAndHotswapLogos);
+            AddSliderRow(sizes, "LEAGUE LOGO HEIGHT", null, c.leagueLogoHeight, 20f, 400f, v => c.leagueLogoHeight = v, SaveAndHotswapLogos);
+            AddSliderRow(sizes, "BLUE LOGO WIDTH", null, c.blueLogoWidth, 20f, 300f, v => c.blueLogoWidth = v, SaveAndHotswapLogos);
+            AddSliderRow(sizes, "BLUE LOGO HEIGHT", null, c.blueLogoHeight, 20f, 300f, v => c.blueLogoHeight = v, SaveAndHotswapLogos);
+            AddSliderRow(sizes, "RED LOGO WIDTH", null, c.redLogoWidth, 20f, 300f, v => c.redLogoWidth = v, SaveAndHotswapLogos);
+            AddSliderRow(sizes, "RED LOGO HEIGHT", null, c.redLogoHeight, 20f, 300f, v => c.redLogoHeight = v, SaveAndHotswapLogos);
+
+            // ---- Position & scale ----
+            var position = AddCfgSection(container, "Position & scale", "Where the whole scorebug sits on screen. Popups and animations follow it.");
+            AddSliderRow(position, "X POSITION", "Pixels from the centre of the screen", c.scoreboardX, -2000f, 1000f, v => c.scoreboardX = v, SaveAndReposition);
+            AddSliderRow(position, "Y POSITION", "Pixels from the top of the screen", c.scoreboardY, -1000f, 1000f, v => c.scoreboardY = v, SaveAndReposition);
+            AddSliderRow(position, "SCALE", "Overall size multiplier", c.scoreboardScale, 0.3f, 3.0f, v => c.scoreboardScale = v, SaveAndReposition);
+
+            // ---- Goal / win animation logo ----
+            var anim = AddCfgSection(container, "Goal / win animation logo", "The team logo shown behind the goal and win animations.");
+            anim.Add(MakeToggleRow("SHOW TEAM LOGO", "Draw the scoring team's logo behind the animation", c.showAnimationLogo, value =>
             {
-                _config.blueLogoOffsetX = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
+                c.showAnimationLogo = value;
+                SaveScoreboardConfig(c);
             }));
-
-            UITK.Slider blueYSlider; UITK.TextField blueYField;
-            container.Add(MakeSliderRow("BLUE LOGO Y", _config.blueLogoOffsetY, -1000f, 1000f, out blueYSlider, out blueYField, (value) =>
-            {
-                _config.blueLogoOffsetY = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            UITK.Slider redXSlider; UITK.TextField redXField;
-            container.Add(MakeSliderRow("RED LOGO X", _config.redLogoOffsetX, -1000f, 1000f, out redXSlider, out redXField, (value) =>
-            {
-                _config.redLogoOffsetX = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            UITK.Slider redYSlider; UITK.TextField redYField;
-            container.Add(MakeSliderRow("RED LOGO Y", _config.redLogoOffsetY, -1000f, 1000f, out redYSlider, out redYField, (value) =>
-            {
-                _config.redLogoOffsetY = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            // Logo sizes
-            AddSection(container, "LOGO SIZES");
-
-            UITK.Slider leagueWidthSlider; UITK.TextField leagueWidthField;
-            container.Add(MakeSliderRow("LEAGUE LOGO WIDTH", _config.leagueLogoWidth, 20f, 400f, out leagueWidthSlider, out leagueWidthField, (value) =>
-            {
-                _config.leagueLogoWidth = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            UITK.Slider leagueHeightSlider; UITK.TextField leagueHeightField;
-            container.Add(MakeSliderRow("LEAGUE LOGO HEIGHT", _config.leagueLogoHeight, 20f, 400f, out leagueHeightSlider, out leagueHeightField, (value) =>
-            {
-                _config.leagueLogoHeight = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            UITK.Slider blueWidthSlider; UITK.TextField blueWidthField;
-            container.Add(MakeSliderRow("BLUE LOGO WIDTH", _config.blueLogoWidth, 20f, 300f, out blueWidthSlider, out blueWidthField, (value) =>
-            {
-                _config.blueLogoWidth = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            UITK.Slider blueHeightSlider; UITK.TextField blueHeightField;
-            container.Add(MakeSliderRow("BLUE LOGO HEIGHT", _config.blueLogoHeight, 20f, 300f, out blueHeightSlider, out blueHeightField, (value) =>
-            {
-                _config.blueLogoHeight = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            UITK.Slider redWidthSlider; UITK.TextField redWidthField;
-            container.Add(MakeSliderRow("RED LOGO WIDTH", _config.redLogoWidth, 20f, 300f, out redWidthSlider, out redWidthField, (value) =>
-            {
-                _config.redLogoWidth = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            UITK.Slider redHeightSlider; UITK.TextField redHeightField;
-            container.Add(MakeSliderRow("RED LOGO HEIGHT", _config.redLogoHeight, 20f, 300f, out redHeightSlider, out redHeightField, (value) =>
-            {
-                _config.redLogoHeight = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
-            }));
-
-            // Position settings
-            AddSection(container, "POSITION & SCALE");
-
-            UITK.Slider xSlider; UITK.TextField xField;
-            container.Add(MakeSliderRow("X POSITION", _config.scoreboardX, -2000f, 1000f, out xSlider, out xField, (value) =>
-            {
-                _config.scoreboardX = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.UpdatePositionAndScale(_config);
-            }));
-
-            UITK.Slider ySlider; UITK.TextField yField;
-            container.Add(MakeSliderRow("Y POSITION", _config.scoreboardY, -1000f, 1000f, out ySlider, out yField, (value) =>
-            {
-                _config.scoreboardY = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.UpdatePositionAndScale(_config);
-            }));
-
-            UITK.Slider scaleSlider; UITK.TextField scaleField;
-            container.Add(MakeSliderRow("SCALE", _config.scoreboardScale, 0.3f, 3.0f, out scaleSlider, out scaleField, (value) =>
-            {
-                _config.scoreboardScale = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.UpdatePositionAndScale(_config);
-            }));
-
-            // Popup positioning is now automatic — popups are children of the scorebug
-            // and follow its position/scale. Per-popup X/Y/scale offsets and slide-distance
-            // sliders were removed. Width/height sliders remain in POPUP SIZES below.
-
-            // Popup sizes and goal/win animation dimensions are hardcoded (anchored to
-            // scorebug) — sliders for them were removed. Only the animation team-logo
-            // settings remain since those affect visual style, not anchor math.
-            AddSection(container, "GOAL/WIN ANIMATION LOGO");
-
-            UITK.Slider animLogoWidthSlider; UITK.TextField animLogoWidthField;
-            container.Add(MakeSliderRow("TEAM LOGO WIDTH", _config.animationLogoWidth, 50f, 500f, out animLogoWidthSlider, out animLogoWidthField, (value) => { _config.animationLogoWidth = value; SaveScoreboardConfig(_config); }));
-
-            UITK.Slider animLogoHeightSlider; UITK.TextField animLogoHeightField;
-            container.Add(MakeSliderRow("TEAM LOGO HEIGHT", _config.animationLogoHeight, 50f, 500f, out animLogoHeightSlider, out animLogoHeightField, (value) => { _config.animationLogoHeight = value; SaveScoreboardConfig(_config); }));
-
-            UITK.Slider animLogoOpacitySlider; UITK.TextField animLogoOpacityField;
-            container.Add(MakeSliderRow("TEAM LOGO OPACITY", _config.animationLogoOpacity, 0f, 1f, out animLogoOpacitySlider, out animLogoOpacityField, (value) => { _config.animationLogoOpacity = value; SaveScoreboardConfig(_config); }));
-
+            AddSliderRow(anim, "TEAM LOGO WIDTH", null, c.animationLogoWidth, 50f, 500f, v => c.animationLogoWidth = v, SaveConfigDebounced);
+            AddSliderRow(anim, "TEAM LOGO HEIGHT", null, c.animationLogoHeight, 50f, 500f, v => c.animationLogoHeight = v, SaveConfigDebounced);
+            AddSliderRow(anim, "TEAM LOGO OPACITY", null, c.animationLogoOpacity, 0f, 1f, v => c.animationLogoOpacity = v, SaveConfigDebounced);
         }
     }
 }
