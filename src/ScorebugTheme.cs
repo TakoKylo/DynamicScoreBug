@@ -138,14 +138,14 @@ namespace CustomScoreboard.UI
             if (_uiFont != null) return _uiFont;
             try
             {
-                var uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-                var textSettings = uiManager != null && uiManager.PanelSettings != null ? uiManager.PanelSettings.textSettings : null;
+                var panelSettings = GameAccess.PanelSettings;
+                var textSettings = panelSettings != null ? panelSettings.textSettings : null;
                 if (textSettings != null && textSettings.defaultFontAsset != null)
                     _uiFont = textSettings.defaultFontAsset.sourceFontFile;
 
                 if (_uiFont == null)
                 {
-                    var ps = UnityEngine.Object.FindFirstObjectByType<UITK.PanelSettings>(FindObjectsInactive.Include);
+                    var ps = UnityEngine.Object.FindAnyObjectByType<UITK.PanelSettings>(FindObjectsInactive.Include);
                     if (ps != null)
                     {
                         var fi = typeof(UITK.PanelSettings).GetField("m_FallbackDynamicFonts",

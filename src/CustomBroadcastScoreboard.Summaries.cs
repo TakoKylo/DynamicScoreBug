@@ -13,7 +13,7 @@ namespace CustomScoreboard.UI
         // SCORING SUMMARY METHODS
         // ============================================
         
-        private void ShowScoringSummary(Dictionary<string, object> goalMessage)
+        private void ShowScoringSummary(GoalScored? lastGoal)
         {
             // Don't show goal summaries during shootouts
             if (isShootoutActive)
@@ -26,35 +26,21 @@ namespace CustomScoreboard.UI
                 DebugWarning("[CustomScoreboard] Config is null or popups disabled");
                 return;
             }
+
+            if (!lastGoal.HasValue)
+            {
+                DebugWarning("[CustomScoreboard] No goal to summarise");
+                return;
+            }
             
             DebugLog("[CustomScoreboard] Showing scoring summary");
             
             try
             {
-                // Try to get the goal scorer from the event
-                Player scorer = null;
-                PlayerTeam team = (PlayerTeam)goalMessage["team"];
+                GoalScored goalMessage = lastGoal.Value;
+                Player scorer = goalMessage.GoalPlayer;
                 
-                // goalPlayer is a Player object directly in the message
-                if (goalMessage.ContainsKey("goalPlayer") && goalMessage["goalPlayer"] is Player goalPlayerObj)
-                {
-                    scorer = goalPlayerObj;
-                    DebugLog("[CustomScoreboard] ShowScoringSummary - found scorer from goalPlayer: " + scorer.Username.Value);
-                }
-                else
-                {
-                    // Log why we couldn't get the scorer
-                    if (goalMessage.ContainsKey("goalPlayer"))
-                    {
-                        var gpObj = goalMessage["goalPlayer"];
-                        DebugWarning($"[CustomScoreboard] ShowScoringSummary - goalPlayer exists but is type {gpObj?.GetType()?.Name ?? "null"}, not Player");
-                    }
-                    else
-                    {
-                        DebugWarning("[CustomScoreboard] ShowScoringSummary - no goalPlayer key in message. Keys: " + string.Join(", ", goalMessage.Keys));
-                    }
-                }
-                
+                // The scorer can be missing (own goal with no credited player) or may have left since.
                 if (scorer == null)
                 {
                     DebugWarning("[CustomScoreboard] Could not find scorer player - summary not showing");
@@ -62,23 +48,24 @@ namespace CustomScoreboard.UI
                 }
                 
                 var stats = GetPlayerStats(scorer);
-                DebugLog($"[CustomScoreboard] Scorer: {scorer.Username.Value} - Stats: {stats.goals}G {stats.assists}A {stats.points}P");
+                DebugLog($"[CustomScoreboard] Scorer: {scorer.Username} - Stats: {stats.goals}G {stats.assists}A {stats.points}P");
                 
                 // Try to get assist player(s) with stats
                 string assistText = "Unassisted";
                 List<string> assistNames = new List<string>();
                 
-                // assistPlayer and secondAssistPlayer are Player objects directly in the message
-                if (goalMessage.ContainsKey("assistPlayer") && goalMessage["assistPlayer"] is Player assistPlayerObj)
+                Player assistPlayerObj = goalMessage.AssistPlayer;
+                if (assistPlayerObj != null)
                 {
                     var assistStats = GetPlayerStats(assistPlayerObj);
-                    assistNames.Add($"{assistPlayerObj.Username.Value} ({assistStats.goals}G {assistStats.assists}A {assistStats.points}P)");
+                    assistNames.Add($"{assistPlayerObj.Username} ({assistStats.goals}G {assistStats.assists}A {assistStats.points}P)");
                 }
                 
-                if (goalMessage.ContainsKey("secondAssistPlayer") && goalMessage["secondAssistPlayer"] is Player secondAssistPlayerObj)
+                Player secondAssistPlayerObj = goalMessage.SecondAssistPlayer;
+                if (secondAssistPlayerObj != null)
                 {
                     var assistStats = GetPlayerStats(secondAssistPlayerObj);
-                    assistNames.Add($"{secondAssistPlayerObj.Username.Value} ({assistStats.goals}G {assistStats.assists}A {assistStats.points}P)");
+                    assistNames.Add($"{secondAssistPlayerObj.Username} ({assistStats.goals}G {assistStats.assists}A {assistStats.points}P)");
                 }
                 
                 // Format assist text
@@ -114,7 +101,7 @@ namespace CustomScoreboard.UI
                 UnityEngine.Font uiFont = GetUIFont();
                 
                 // Use white color for all text
-                Label goalLabel = new Label($"GOAL: {scorer.Username.Value} ({stats.goals}G {stats.assists}A {stats.points}P) - {assistText}");
+                Label goalLabel = new Label($"GOAL: {scorer.Username} ({stats.goals}G {stats.assists}A {stats.points}P) - {assistText}");
                 goalLabel.style.fontSize = 10;
                 goalLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
                 goalLabel.style.color = Color.white;
@@ -157,13 +144,7 @@ namespace CustomScoreboard.UI
             
             try
             {
-                if (MonoBehaviourSingleton<PlayerManager>.Instance == null)
-                {
-                    DebugWarning("[CustomScoreboard] PlayerManager is null");
-                    return;
-                }
-                
-                var players = MonoBehaviourSingleton<PlayerManager>.Instance.GetPlayers(false);
+                var players = GameAccess.Players;
                 
                 // Get stats for all players with shooting percentage
                 var playerStats = new List<(Player player, int goals, int assists, int points, float shootPct)>();
@@ -171,19 +152,8 @@ namespace CustomScoreboard.UI
                 foreach (var player in players)
                 {
                     var stats = GetPlayerStats(player);
-                    ulong clientId = player.OwnerClientId;
-                    string steamId = player.SteamId.Value.ToString();
-                    
-                    // Get shots from playerSOG (by Steam ID) first, fallback to playerShots (by client ID).
-                    // Locked on playerHits — the log-monitor thread can write playerSOG concurrently.
-                    int shots = 0;
-                    lock (playerHits)
-                    {
-                        if (playerSOG.TryGetValue(steamId, out int sogValue))
-                            shots = sogValue;
-                        else if (playerShots.TryGetValue(clientId, out int shotsValue))
-                            shots = shotsValue;
-                    }
+                    // A stats mod's count when present, otherwise the game's own shots on goal.
+                    int shots = GetPlayerShotsOnGoal(player);
                     
                     // Calculate shooting percentage (only if we have shot data)
                     float shootPct = 0f;
@@ -239,16 +209,16 @@ namespace CustomScoreboard.UI
                 categoriesRow.style.width = new StyleLength(new Length(100, LengthUnit.Percent));
                 
                 // Points leaders
-                AddLeaderCategory(categoriesRow, "POINTS", pointLeaders.Select(p => $"{p.player.Username.Value} ({p.points}P)").ToList(), uiFont);
+                AddLeaderCategory(categoriesRow, "POINTS", pointLeaders.Select(p => $"{p.player.Username} ({p.points}P)").ToList(), uiFont);
                 
                 // Goals leaders
                 AddLeaderCategory(categoriesRow, "GOALS", goalLeaders.Select(p => {
                     string shootPctStr = p.shootPct > 0 ? $" {p.shootPct:F0}%" : "";
-                    return $"{p.player.Username.Value} ({p.goals}G{shootPctStr})";
+                    return $"{p.player.Username} ({p.goals}G{shootPctStr})";
                 }).ToList(), uiFont);
                 
                 // Assists leaders
-                AddLeaderCategory(categoriesRow, "ASSISTS", assistLeaders.Select(p => $"{p.player.Username.Value} ({p.assists}A)").ToList(), uiFont);
+                AddLeaderCategory(categoriesRow, "ASSISTS", assistLeaders.Select(p => $"{p.player.Username} ({p.assists}A)").ToList(), uiFont);
                 
                 periodSummaryPopup.Add(categoriesRow);
                 
@@ -271,7 +241,7 @@ namespace CustomScoreboard.UI
                         float savePct = GetGoalieSavePercentage(goalie);
                         if (savePct > 0)
                         {
-                            goalieStats.Add($"{goalie.Username.Value} ({savePct:F3} SV%)");
+                            goalieStats.Add($"{goalie.Username} ({savePct:F3} SV%)");
                         }
                     }
                     

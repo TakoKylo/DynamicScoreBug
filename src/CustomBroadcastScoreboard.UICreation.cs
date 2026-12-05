@@ -58,8 +58,7 @@ namespace CustomScoreboard.UI
             UnityEngine.Font uiFont = null;
             try
             {
-                var uiManager = GetUIManager();
-                var panelSettings = uiManager?.PanelSettings;
+                var panelSettings = GameAccess.PanelSettings;
                 if (panelSettings != null && panelSettings.textSettings != null)
                 {
                     var fontAsset = panelSettings.textSettings.defaultFontAsset;

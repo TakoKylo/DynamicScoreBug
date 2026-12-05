@@ -25,15 +25,8 @@ namespace CustomScoreboard.UI
                     return;
                 }
 
-                _scoreboardReference.RemoveScoreboardUI();
-                foreach (Scoreboard sb in UnityEngine.Object.FindObjectsByType<Scoreboard>(FindObjectsSortMode.None))
-                    sb.gameObject.SetActive(true);
-                try
-                {
-                    var uiGameState = MonoBehaviourSingleton<UIManager>.Instance?.GameState;
-                    if (uiGameState != null) uiGameState.Show();
-                }
-                catch (Exception e) { Debug.LogError("[Scoreboard] Failed to show UIGameState: " + e); }
+                // Takes our scorebug down and hands the top of the screen back to the game's own.
+                _scoreboardReference.DisableCustomScoreboard();
             }));
 
             scoreboard.Add(MakeToggleRow("ENABLE ANIMATIONS",

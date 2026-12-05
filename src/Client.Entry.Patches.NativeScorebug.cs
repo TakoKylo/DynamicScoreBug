@@ -1,20 +1,25 @@
 using System;
 using HarmonyLib;
 using UnityEngine;
-using UnityEngine.UIElements;
 
 public sealed partial class Scoreboard_ClientMod
 {
+    // The game shows and hides each of its views every frame from the view's ShouldBeVisible
+    // property. Overriding that for the native scorebug (UIGameState) makes the game itself keep
+    // it hidden while the custom scorebug is on, and bring it straight back when it is off.
     private void PatchNativeScorebugSuppression()
     {
         try
         {
-            var uiGameStateType = typeof(UIGameState);
-            var showMethod = AccessTools.Method(uiGameStateType, "Show", Type.EmptyTypes);
-            if (showMethod != null)
+            var shouldBeVisible = AccessTools.PropertyGetter(typeof(UIGameState), "ShouldBeVisible");
+            if (shouldBeVisible != null)
             {
-                _harmony.Patch(showMethod, prefix: new HarmonyMethod(typeof(Scoreboard_ClientMod), nameof(UIGameState_Show_Prefix)));
-                Debug.Log("[Scoreboard] Patched UIGameState.Show for native scorebug suppression");
+                _harmony.Patch(shouldBeVisible, postfix: new HarmonyMethod(typeof(Scoreboard_ClientMod), nameof(UIGameState_ShouldBeVisible_Postfix)));
+                Debug.Log("[Scoreboard] Patched UIGameState.ShouldBeVisible for native scorebug suppression");
+            }
+            else
+            {
+                Debug.LogWarning("[Scoreboard] UIGameState.ShouldBeVisible not found - falling back to hiding the native scorebug by style");
             }
         }
         catch (Exception e)
@@ -23,42 +28,18 @@ public sealed partial class Scoreboard_ClientMod
         }
     }
 
-    [HarmonyPrefix]
-    private static bool UIGameState_Show_Prefix(UIGameState __instance)
+    private static void UIGameState_ShouldBeVisible_Postfix(ref bool __result)
     {
         try
         {
-            if (!ShouldSuppressNativeScorebug())
+            if (__result && ShouldSuppressNativeScorebug())
             {
-                return true;
+                __result = false;
             }
-
-            var uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-            var root = uiManager?.RootVisualElement;
-            if (root != null)
-            {
-                var gameStateContainer = root.Q<VisualElement>("GameStateContainer");
-                if (gameStateContainer != null)
-                {
-                    gameStateContainer.style.display = UnityEngine.UIElements.DisplayStyle.None;
-                    gameStateContainer.style.visibility = UnityEngine.UIElements.Visibility.Hidden;
-                    gameStateContainer.style.opacity = 0f;
-                }
-
-                var uiScoreboard = root.Q<VisualElement>("UIScoreboard");
-                if (uiScoreboard != null)
-                {
-                    uiScoreboard.style.display = UnityEngine.UIElements.DisplayStyle.None;
-                    uiScoreboard.style.visibility = UnityEngine.UIElements.Visibility.Hidden;
-                    uiScoreboard.style.opacity = 0f;
-                }
-            }
-
-            return false;
         }
         catch
         {
-            return true;
+            // Leave the game's own answer alone.
         }
     }
 
@@ -69,7 +50,7 @@ public sealed partial class Scoreboard_ClientMod
             return false;
         }
 
-        var scoreboard = _staticHost?.GetComponent<CustomScoreboard.UI.CustomBroadcastScoreboard>();
+        var scoreboard = _staticScoreboard;
         if (scoreboard == null)
         {
             return false;
