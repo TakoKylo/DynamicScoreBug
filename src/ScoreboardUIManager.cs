@@ -2,11 +2,10 @@
 // header, tabs, footer. The tab contents live in the *Tab.cs partials, the row builders in
 // Controls.cs and the search filter in Search.cs.
 //
-// The panel used to be reached through the shared PonceMods ModMenuHub, which owned the cursor
-// and the game's mouse-required flag on every mod's behalf. It is opened from the SCOREBUG menu
-// button now (ScorebugMenuButton) and owns both itself, the same way MaxPractice and
-// CompetitiveAdjustments do: snapshot the cursor on open, ask the game to recompute the mouse
-// requirement on close, hold the flag while open so the skater does not eat keystrokes.
+// The panel is opened from the SCOREBUG menu button (ScorebugMenuButton). While it is up it needs
+// the cursor and it needs the skater to stop eating keystrokes. The game derives both from its
+// registered views every frame, so the panel registers one (ScorebugInputView) and lets the game
+// do the rest: cursor, input blocking and Esc all follow from the view being "visible".
 
 using System;
 using System.Collections.Generic;
@@ -44,16 +43,13 @@ namespace CustomScoreboard.UI
         private bool _isUIVisible;
 
         // ---- cursor and input ownership ----
-        private bool _savedCursorState;
-        private CursorLockMode _prevLockState = CursorLockMode.None;
-        private bool _prevCursorVisible;
-        private bool _savedMouseRequired;
-        private bool _prevIsMouseRequired;
+        private ScorebugInputView _inputView;
         private bool _chatActionsDisabled;
-        private static MethodInfo _checkMouseRequirement;
-        private static bool _checkMouseRequirementResolved;
 
-        private bool _eventsHooked;
+        // Only used when the input view could not be registered with the game (see Update).
+        private bool _forcedCursor;
+
+        private EventListener _gameEvents;
 
         // Pending debounced work, keyed so a slider drag collapses into one save/rebuild.
         private class PendingAction
@@ -76,17 +72,29 @@ namespace CustomScoreboard.UI
             ScanWorkshopForPresets();
 
             HookEvents();
+
+            // Tells the game a menu is open while the panel is up (cursor, input blocking, Esc).
+            try
+            {
+                _inputView = gameObject.AddComponent<ScorebugInputView>();
+                _inputView.SetOwner(this);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Scoreboard] Could not create the config panel's input view: " + e.Message);
+            }
         }
 
         private void HookEvents()
         {
-            if (_eventsHooked) return;
+            if (_gameEvents != null) return;
             try
             {
-                EventManager.AddEventListener("Event_Everyone_OnClientConnected", new Action<Dictionary<string, object>>(OnClientConnected));
-                EventManager.AddEventListener("Event_OnDisconnected", new Action<Dictionary<string, object>>(OnClientDisconnected));
-                EventManager.AddEventListener("Event_OnMainMenuShow", new Action<Dictionary<string, object>>(OnMainMenuShow));
-                _eventsHooked = true;
+                _gameEvents = new EventListener();
+                _gameEvents.Subscribe<ClientConnected>(OnClientConnected);
+                _gameEvents.Subscribe<ClientStopped>(_ => OnLeftServerOrMenu());
+                _gameEvents.Subscribe<Disconnected>(_ => OnLeftServerOrMenu());
+                _gameEvents.Subscribe<UIPhaseChanged>(_ => OnLeftServerOrMenu());
             }
             catch (Exception e)
             {
@@ -96,21 +104,19 @@ namespace CustomScoreboard.UI
 
         private void UnhookEvents()
         {
-            if (!_eventsHooked) return;
+            if (_gameEvents == null) return;
             try
             {
-                EventManager.RemoveEventListener("Event_Everyone_OnClientConnected", new Action<Dictionary<string, object>>(OnClientConnected));
-                EventManager.RemoveEventListener("Event_OnDisconnected", new Action<Dictionary<string, object>>(OnClientDisconnected));
-                EventManager.RemoveEventListener("Event_OnMainMenuShow", new Action<Dictionary<string, object>>(OnMainMenuShow));
-                _eventsHooked = false;
+                _gameEvents.Dispose();
             }
             catch (Exception e)
             {
                 Debug.LogWarning("[Scoreboard] UnhookEvents failed: " + e.Message);
             }
+            _gameEvents = null;
         }
 
-        private void OnClientConnected(Dictionary<string, object> message)
+        private void OnClientConnected(ClientConnected message)
         {
             try
             {
@@ -132,16 +138,12 @@ namespace CustomScoreboard.UI
             }
         }
 
-        private void OnClientDisconnected(Dictionary<string, object> message)
+        // The panel belongs to wherever it was opened: leaving the server, or the game moving
+        // between the locker room and the rink, closes it.
+        private void OnLeftServerOrMenu()
         {
             try { if (_isUIVisible) HideUI(); }
-            catch (Exception e) { Debug.LogWarning("[Scoreboard] OnClientDisconnected HideUI failed: " + e.Message); }
-        }
-
-        private void OnMainMenuShow(Dictionary<string, object> message)
-        {
-            try { if (_isUIVisible) HideUI(); }
-            catch (Exception e) { Debug.LogWarning("[Scoreboard] OnMainMenuShow HideUI failed: " + e.Message); }
+            catch (Exception e) { Debug.LogWarning("[Scoreboard] Closing the panel on a scene change failed: " + e.Message); }
         }
 
         private void EnsureDefaultLogosExist()
@@ -169,9 +171,8 @@ namespace CustomScoreboard.UI
                     Debug.Log("[Scoreboard] Migrated " + migratedCount + " logo files from old locations to " + targetLogosFolder);
 
                 // Then copy default logos from the DLL directory if missing
-                string dllDirectory = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-                string sourceLogosFolder = Path.Combine(dllDirectory ?? "", "scorebuglogos");
-                if (Directory.Exists(sourceLogosFolder))
+                string sourceLogosFolder = ScoreboardPaths.FindShipped("scorebuglogos");
+                if (sourceLogosFolder != null && Directory.Exists(sourceLogosFolder))
                 {
                     foreach (var logoFile in Directory.GetFiles(sourceLogosFolder, "*.png"))
                     {
@@ -211,8 +212,8 @@ namespace CustomScoreboard.UI
         {
             try
             {
-                // The game swaps its UIDocument root between the menu and the ice, and nothing
-                // parented to the old root survives that. Rebuild when the panel is detached.
+                // Nothing parented to the game's UI root survives a UI reload. Rebuild when the
+                // panel is detached.
                 if (_panel == null || _panel.panel == null)
                 {
                     TearDownUI();
@@ -220,13 +221,8 @@ namespace CustomScoreboard.UI
                 }
                 if (_panel == null) return;
 
-                _prevLockState = UnityEngine.Cursor.lockState;
-                _prevCursorVisible = UnityEngine.Cursor.visible;
-                _savedCursorState = true;
-                UnityEngine.Cursor.lockState = CursorLockMode.None;
-                UnityEngine.Cursor.visible = true;
-
-                SuppressPlayerInput();
+                // The cursor and the skater's input follow from _isUIVisible through the input
+                // view. Voice and chat keys are separate actions, so those are switched off here.
                 DisableChatActions();
 
                 try
@@ -242,15 +238,13 @@ namespace CustomScoreboard.UI
                 }
                 catch
                 {
-                    // The two calls above already stopped the skater and killed chat. Failing
-                    // here without undoing them would leave the player unable to move or type,
-                    // with no panel on screen to close and _isUIVisible false so neither Update
-                    // nor HideUI would ever hand control back.
+                    // Chat is already switched off. Failing here without undoing that would
+                    // leave the player unable to type, with no panel on screen to close.
                     _isUIVisible = false;
                     if (_backdrop != null) _backdrop.style.display = UITK.DisplayStyle.None;
                     if (_panel != null) _panel.style.display = UITK.DisplayStyle.None;
                     EnableChatActions();
-                    if (!RestorePlayerInput()) RestoreCursor();
+                    ReleaseForcedCursor();
                     throw;
                 }
             }
@@ -275,12 +269,22 @@ namespace CustomScoreboard.UI
             _isUIVisible = false;
 
             EnableChatActions();
+            ReleaseForcedCursor();
+        }
 
-            // When the game recomputes the requirement it also drives the cursor, so replaying
-            // our captured lock state on top would re-hide the cursor over whatever it opened.
-            bool gameOwnsCursor = RestorePlayerInput();
-            if (gameOwnsCursor) _savedCursorState = false;
-            else RestoreCursor();
+        /// <summary>
+        /// Esc unwinds one surface at a time, outermost first: a dialog, then an open dropdown
+        /// list, then the panel itself. Tearing the whole panel down because someone backed out
+        /// of a logo list would throw away their tab and scroll position, which is exactly what
+        /// they were trying not to lose. Returns true when the key was used.
+        /// </summary>
+        public bool HandleEscape()
+        {
+            if (!_isUIVisible) return false;
+            if (IsExportDialogOpen) { CloseExportDialog(); return true; }
+            if (ScorebugTheme.AnyPickerOpen) { ScorebugTheme.CloseAllPickers(); return true; }
+            HideUI();
+            return true;
         }
 
         /// <summary>
@@ -331,129 +335,54 @@ namespace CustomScoreboard.UI
         {
             if (!_isUIVisible) return;
 
-            // The game swaps its UIDocument root when it moves between the menu and the ice, and
-            // everything parented to the old root goes with it. The panel is off the screen but
-            // _isUIVisible is still true, so without this the tail of this method would keep
-            // forcing isMouseRequired on for the rest of the session: cursor stuck visible,
-            // skater unable to move, and no panel left on screen to close.
+            // A UI reload replaces the game's UI root and everything parented to the old one goes
+            // with it. The panel is off the screen but _isUIVisible is still true, so without
+            // this the input view would keep the cursor free and the skater frozen for the rest
+            // of the session, with no panel left on screen to close.
             if (_panel == null || _panel.panel == null)
             {
                 HideUI();
                 return;
             }
 
+            // Normally the game runs all of this from the input view. If that view could not be
+            // registered (a future game build moving the API again), fall back to the bare
+            // minimum by hand so the panel is still usable: Esc closes it and the cursor is free.
+            if (_inputView != null && _inputView.IsDrivingInput) return;
+
             var kb = UnityEngine.InputSystem.Keyboard.current;
             if (kb != null && kb.escapeKey.wasPressedThisFrame)
             {
-                // Esc unwinds one surface at a time, outermost first: a dialog, then an open
-                // dropdown list, then the panel itself. Tearing the whole panel down because
-                // someone backed out of a logo list would throw away their tab and scroll
-                // position, which is exactly what they were trying not to lose.
-                if (IsExportDialogOpen) { CloseExportDialog(); return; }
-                if (ScorebugTheme.AnyPickerOpen) { ScorebugTheme.CloseAllPickers(); return; }
-                HideUI();
+                HandleEscape();
                 return;
             }
 
-            // The game re-locks the cursor whenever one of its own views changes state; keep it
-            // usable while the panel is up.
             if (UnityEngine.Cursor.lockState != CursorLockMode.None)
                 UnityEngine.Cursor.lockState = CursorLockMode.None;
             if (!UnityEngine.Cursor.visible)
                 UnityEngine.Cursor.visible = true;
-
-            HoldPlayerInputSuppressed();
+            _forcedCursor = true;
         }
 
-        /// <summary>
-        /// Tell the game a menu wants the mouse, so skating input stops while the panel is up.
-        /// Every action handler in the game's PlayerInput checks this flag. The previous value is
-        /// kept so close can restore it if the game cannot recompute it.
-        /// </summary>
-        private void SuppressPlayerInput()
+        // Undo the fallback above: hand the cursor back in whatever state the game wants it.
+        private void ReleaseForcedCursor()
         {
+            if (!_forcedCursor) return;
+            _forcedCursor = false;
             try
             {
-                _prevIsMouseRequired = GlobalStateManager.UIState.IsMouseRequired;
-                _savedMouseRequired = true;
-                if (!_prevIsMouseRequired)
-                    GlobalStateManager.SetUIState(new Dictionary<string, object> { { "isMouseRequired", true } });
+                bool mouseRequired = GlobalStateManager.UIState.IsMouseRequired;
+                UnityEngine.Cursor.visible = mouseRequired;
+                UnityEngine.Cursor.lockState = mouseRequired ? CursorLockMode.None : CursorLockMode.Locked;
             }
             catch (Exception e)
             {
-                Debug.LogWarning("[Scoreboard] SuppressPlayerInput failed: " + e.Message);
+                Debug.LogWarning("[Scoreboard] Could not hand the cursor back: " + e.Message);
             }
         }
 
-        // UIManager recomputes the flag off whenever one of its own views opens or closes, so
-        // it is re-asserted every frame rather than set once.
-        private void HoldPlayerInputSuppressed()
-        {
-            try
-            {
-                if (!GlobalStateManager.UIState.IsMouseRequired)
-                    GlobalStateManager.SetUIState(new Dictionary<string, object> { { "isMouseRequired", true } });
-            }
-            catch { }
-        }
-
-        /// <summary>
-        /// Hand the mouse back by asking the game to recompute it, not by replaying the value
-        /// captured on open. Esc reaches both the panel and the game's pause action in the same
-        /// frame, and writing a remembered "false" over the pause menu's "true" left the menu up
-        /// with a hidden, locked cursor. Returns true when the game recomputed and now owns the
-        /// mouse and cursor state.
-        /// </summary>
-        private bool RestorePlayerInput()
-        {
-            if (!_savedMouseRequired) return false;
-            _savedMouseRequired = false;
-            try
-            {
-                if (TryGameRecomputeMouseRequirement()) return true;
-                GlobalStateManager.SetUIState(new Dictionary<string, object> { { "isMouseRequired", _prevIsMouseRequired } });
-            }
-            catch (Exception e)
-            {
-                Debug.LogWarning("[Scoreboard] RestorePlayerInput failed: " + e.Message);
-            }
-            return false;
-        }
-
-        private static bool TryGameRecomputeMouseRequirement()
-        {
-            if (!_checkMouseRequirementResolved)
-            {
-                _checkMouseRequirementResolved = true;
-                try
-                {
-                    _checkMouseRequirement = typeof(UIManager).GetMethod("CheckMouseRequirement",
-                        BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic,
-                        null, Type.EmptyTypes, null);
-                }
-                catch { _checkMouseRequirement = null; }
-
-                if (_checkMouseRequirement == null)
-                    Debug.LogWarning("[Scoreboard] UIManager.CheckMouseRequirement not found; falling back to restoring the captured mouse state.");
-            }
-
-            if (_checkMouseRequirement == null) return false;
-            var mgr = MonoBehaviourSingleton<UIManager>.Instance;
-            if (mgr == null) return false;
-            _checkMouseRequirement.Invoke(mgr, null);
-            return true;
-        }
-
-        private void RestoreCursor()
-        {
-            if (!_savedCursorState) return;
-            UnityEngine.Cursor.lockState = _prevLockState;
-            UnityEngine.Cursor.visible = _prevCursorVisible;
-            _savedCursorState = false;
-        }
-
-        // Typing a team name must not open chat or fire a quick chat, so the chat actions are
-        // disabled while the panel is up. The mouse-required flag does not cover these.
+        // Typing a team name must not key the mic, open chat or fire a quick chat, so those
+        // actions are disabled while the panel is up.
         private void DisableChatActions()
         {
             try
@@ -831,12 +760,7 @@ namespace CustomScoreboard.UI
         {
             try
             {
-                var uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-                if (uiManager != null && uiManager.RootVisualElement != null)
-                    return uiManager.RootVisualElement;
-
-                var doc = UnityEngine.Object.FindFirstObjectByType<UITK.UIDocument>(FindObjectsInactive.Include);
-                if (doc != null) return doc.rootVisualElement;
+                return GameAccess.Root;
             }
             catch (Exception e)
             {
@@ -852,12 +776,11 @@ namespace CustomScoreboard.UI
                 FlushDebounced();
                 UnhookEvents();
                 EnableChatActions();
-                if (_isUIVisible)
-                {
-                    if (!RestorePlayerInput()) RestoreCursor();
-                    _savedCursorState = false;
-                }
+                _isUIVisible = false;
+                ReleaseForcedCursor();
                 TearDownUI();
+                if (_inputView != null) Destroy(_inputView);
+                _inputView = null;
             }
             catch (Exception e)
             {

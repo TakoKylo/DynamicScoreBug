@@ -40,6 +40,74 @@ namespace CustomScoreboard
         public static string ConfigPath => Path.Combine(ConfigDir, "CustomScoreboard.json");
         public static string PresetsPath => Path.Combine(ConfigDir, "ScoreboardPresets.json");
 
+        // ---- where the mod is installed ----
+        //
+        // The game loads a mod's DLL either from the mod folder itself or from a per-game-version
+        // sub-folder of it named B<number> (it picks the newest one that is not newer than the
+        // game). The files that ship with the mod (default config, default presets, logos) can
+        // therefore sit next to the DLL or one level up, and both are checked.
+
+        private static string _dllDir;
+        private static string _modRoot;
+
+        /// <summary>The folder the mod's DLL was loaded from.</summary>
+        public static string DllDir
+        {
+            get
+            {
+                if (_dllDir == null)
+                {
+                    try { _dllDir = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location) ?? ""; }
+                    catch { _dllDir = ""; }
+                }
+                return _dllDir;
+            }
+        }
+
+        /// <summary>The mod's own folder: the DLL folder, or its parent when that is a B&lt;number&gt; version folder.</summary>
+        public static string ModRoot
+        {
+            get
+            {
+                if (_modRoot == null)
+                {
+                    string dir = DllDir;
+                    string root = dir;
+                    try
+                    {
+                        if (dir.Length > 0 && IsVersionDir(dir)) root = Path.GetDirectoryName(dir) ?? dir;
+                    }
+                    catch { root = dir; }
+                    _modRoot = root;
+                }
+                return _modRoot;
+            }
+        }
+
+        /// <summary>True for a game-version content folder such as "B205".</summary>
+        public static bool IsVersionDir(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            string name = Path.GetFileName(path.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (name.Length < 2 || (name[0] != 'B' && name[0] != 'b')) return false;
+            return ushort.TryParse(name.Substring(1), out _);
+        }
+
+        /// <summary>
+        /// Full path of a file or folder shipped with the mod, looked for next to the DLL first
+        /// and then in the mod's own folder. Returns null when it is in neither.
+        /// </summary>
+        public static string FindShipped(string relativePath)
+        {
+            foreach (string dir in new[] { DllDir, ModRoot })
+            {
+                if (string.IsNullOrEmpty(dir)) continue;
+                string candidate = Path.Combine(dir, relativePath);
+                if (File.Exists(candidate) || Directory.Exists(candidate)) return candidate;
+            }
+            return null;
+        }
+
         private static void EnsureInitialized()
         {
             if (_initialized) return;
@@ -750,9 +818,8 @@ namespace CustomScoreboard
                 return;
             }
 
-            string dllDirectory = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-            string defaultConfigPath = Path.Combine(dllDirectory ?? "", "CustomScoreboard.json");
-            if (File.Exists(defaultConfigPath))
+            string defaultConfigPath = ScoreboardPaths.FindShipped("CustomScoreboard.json");
+            if (defaultConfigPath != null && File.Exists(defaultConfigPath))
             {
                 Directory.CreateDirectory(configDir);
                 File.Copy(defaultConfigPath, configPath, false);

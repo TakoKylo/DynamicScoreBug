@@ -57,23 +57,10 @@ namespace CustomScoreboard.UI
             return team == PlayerTeam.Blue ? blueTeamLogoTexture : redTeamLogoTexture;
         }
         
-        /// <summary>Helper to safely get UIManager instance</summary>
-        private UIManager GetUIManager()
-        {
-            return MonoBehaviourSingleton<UIManager>.Instance;
-        }
-        
-        /// <summary>Helper to safely get PlayerManager instance</summary>
-        private PlayerManager GetPlayerManager()
-        {
-            return MonoBehaviourSingleton<PlayerManager>.Instance;
-        }
-        
-        /// <summary>Helper to safely get RootVisualElement from UIManager</summary>
+        /// <summary>Helper to safely get the root of the game's UI panel (null until it has loaded)</summary>
         private VisualElement GetRootVisualElement()
         {
-            var uiManager = GetUIManager();
-            return uiManager?.RootVisualElement;
+            return GameAccess.Root;
         }
         
         /// <summary>Helper to get a private static field via reflection</summary>

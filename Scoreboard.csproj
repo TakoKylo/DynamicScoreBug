@@ -1,8 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net4.8</TargetFramework>
-    <LangVersion>7.3</LangVersion>
-    <OutputPath>C:\Program Files (x86)\Steam\steamapps\common\Puck\Plugins\ScoreBug\</OutputPath>
+    <LangVersion>latest</LangVersion>
+    <!-- Where the plugin is written. Override with -p:PuckPluginDir=<folder>\ -->
+    <PuckPluginDir Condition="'$(PuckPluginDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Puck\Plugins\ScoreBug\</PuckPluginDir>
+    <OutputPath>$(PuckPluginDir)</OutputPath>
+    <!-- The game treats a plugin as built for it only when the DLL sits in a B<game version>
+         sub-folder (e.g. Plugins\ScoreBug\B300\). Pass -p:GameVersion=300 to build into one. -->
+    <OutputPath Condition="'$(GameVersion)' != ''">$(PuckPluginDir)B$(GameVersion)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
   </PropertyGroup>
 
