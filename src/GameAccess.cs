@@ -48,6 +48,28 @@ namespace CustomScoreboard
             }
         }
 
+        private static readonly Dictionary<System.Type, UIView> _views = new Dictionary<System.Type, UIView>();
+
+        /// <summary>One of the game's UI views (they are components on the UIManager object).</summary>
+        public static T View<T>() where T : UIView
+        {
+            return View(typeof(T)) as T;
+        }
+
+        public static UIView View(System.Type type)
+        {
+            UIView cached;
+            if (_views.TryGetValue(type, out cached) && cached != null) return cached;
+
+            UIView found = null;
+            var ui = UI;
+            if (ui != null) found = ui.GetComponent(type) as UIView;
+            if (found == null) found = Object.FindAnyObjectByType(type, FindObjectsInactive.Include) as UIView;
+            if (found != null) _views[type] = found;
+            else _views.Remove(type);
+            return found;
+        }
+
         /// <summary>The native scorebug view (score, clock and period at the top of the screen).</summary>
         public static UIGameState NativeScorebug
         {

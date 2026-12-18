@@ -1,9 +1,10 @@
-// ScoreboardUIManager.Search.cs - the SEARCH box and the tagging that lets it filter rows.
+// ScoreboardUIManager.Search.cs - the SEARCH box, the sections, and the tagging that lets the
+// search filter rows.
 //
-// Rows built by the Make*Row helpers tag themselves via MarkSearchable; section cards made by
-// AddCfgSection carry "cfg-section" and their header block "cfg-header". ApplySearchFilter
-// shows and hides those on the active tab as the query changes, so the results read as one flat
-// list of matching rows.
+// Rows built by the Make*Row helpers tag themselves via MarkSearchable. Sections made by
+// AddCfgSection carry "cfg-section", and their heading and note carry "cfg-header".
+// ApplySearchFilter shows and hides those on the active tab as the query changes, so the
+// results read as one flat list of matching rows.
 
 using System;
 using System.Text;
@@ -18,14 +19,7 @@ namespace CustomScoreboard.UI
     {
         private UITK.VisualElement ActiveTabContainer()
         {
-            switch (_activeTab)
-            {
-                case ScoreboardTab.General: return _generalContent;
-                case ScoreboardTab.Presets: return _presetsContent;
-                case ScoreboardTab.Advanced: return _advancedContent;
-                case ScoreboardTab.Tests: return _testsContent;
-                default: return null;
-            }
+            return ContainerFor(_activeTab);
         }
 
         // Tags a row so the SEARCH box can show/hide it by its text. The searchable text is
@@ -55,19 +49,40 @@ namespace CustomScoreboard.UI
             return Regex.Replace(s, "<[^>]+>", "");
         }
 
-        // A themed section card that the search filter understands.
+        /// <summary>
+        /// A settings group the way the game's SETTINGS lists are made: a heading, an optional
+        /// note under it, then the block the rows go in, which is what this returns.
+        /// </summary>
         private UITK.VisualElement AddCfgSection(UITK.VisualElement parent, string title, string subtitle = null)
         {
-            var card = ScorebugTheme.AddSection(parent, title, subtitle);
-            card.AddToClassList("cfg-section");
-            if (card.childCount > 0) card[0].AddToClassList("cfg-header");
-            return card;
+            var wrap = new UITK.VisualElement();
+            wrap.AddToClassList("cfg-section");
+            wrap.style.marginBottom = 16;
+
+            if (!string.IsNullOrEmpty(title))
+            {
+                var heading = GameUI.Heading(title.ToUpperInvariant());
+                heading.AddToClassList("cfg-header");
+                wrap.Add(heading);
+            }
+            if (!string.IsNullOrEmpty(subtitle))
+            {
+                var note = GameUI.Note(subtitle);
+                note.style.marginTop = 0;
+                note.AddToClassList("cfg-header");
+                wrap.Add(note);
+            }
+
+            var section = GameUI.SettingsSection();
+            wrap.Add(section);
+            parent.Add(wrap);
+            return section;
         }
 
         // Filters the active tab's rows by the SEARCH query. An empty query shows everything; a
-        // non-empty query hides non-matching rows and the section headers. A card whose every
-        // row was filtered out goes with its rows, so no empty stubs of padding are left behind.
-        // Collapsed workshop pack groups are opened while searching so their hits are visible.
+        // non-empty query hides non-matching rows and the section headings. A section whose every
+        // row was filtered out goes with its rows, so no empty stubs are left behind. Collapsed
+        // workshop pack groups are opened while searching so their hits are visible.
         private void ApplySearchFilter()
         {
             var container = ActiveTabContainer();
@@ -95,56 +110,39 @@ namespace CustomScoreboard.UI
             // search does not leave a column of empty pack headings behind.
             foreach (var wrap in container.Query(className: "cfg-group-wrap").ToList())
             {
-                bool anyInPack = false;
-                foreach (var row in wrap.Query(className: "cfg-row").ToList())
-                {
-                    if (row.style.display.value == UITK.DisplayStyle.Flex) { anyInPack = true; break; }
-                }
-                wrap.style.display = (!searching || anyInPack) ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+                wrap.style.display = (!searching || AnyRowShown(wrap)) ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
             }
 
-            foreach (var card in container.Query(className: "cfg-section").ToList())
+            foreach (var section in container.Query(className: "cfg-section").ToList())
             {
-                var header = card.childCount > 0 ? card[0] : null;
-                if (header != null && header.ClassListContains("cfg-header"))
+                foreach (var header in section.Query(className: "cfg-header").ToList())
                     header.style.display = searching ? UITK.DisplayStyle.None : UITK.DisplayStyle.Flex;
 
-                bool anyVisible = false;
-                foreach (var row in card.Query(className: "cfg-row").ToList())
-                {
-                    if (row.style.display.value == UITK.DisplayStyle.Flex) { anyVisible = true; break; }
-                }
-                card.style.display = (!searching || anyVisible) ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+                section.style.display = (!searching || AnyRowShown(section)) ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
             }
         }
 
-        // The SEARCH box parked in the header's dead space to the right of the title.
-        private UITK.VisualElement MakeSearchAside()
+        private static bool AnyRowShown(UITK.VisualElement parent)
         {
-            var aside = new UITK.VisualElement();
-            aside.style.flexDirection = UITK.FlexDirection.Row;
-            aside.style.alignItems = UITK.Align.Center;
-
-            var label = ScorebugTheme.MakeLabel("SEARCH", 11, ScorebugTheme.TextMuted);
-            label.style.unityFontStyleAndWeight = FontStyle.Bold;
-            label.style.letterSpacing = 3;
-            label.style.marginRight = 8;
-            label.style.flexShrink = 0;
-            aside.Add(label);
-
-            _searchField = new UITK.TextField { value = _searchQuery };
-            _searchField.style.width = 200;
-            _searchField.style.height = 28;
-            _searchField.style.marginLeft = 0;
-            _searchField.style.marginRight = 0;
-            ScorebugTheme.StyleTextField(_searchField);
-            _searchField.RegisterValueChangedCallback(e =>
+            foreach (var row in parent.Query(className: "cfg-row").ToList())
             {
-                _searchQuery = e.newValue ?? "";
+                if (row.style.display.value == UITK.DisplayStyle.Flex) return true;
+            }
+            return false;
+        }
+
+        // The SEARCH box above the tabs: the game's text field, full width, filtering as you type.
+        private UITK.VisualElement MakeSearchRow()
+        {
+            UITK.TextField field;
+            var row = GameUI.TextFieldInput(null, _searchQuery, value =>
+            {
+                _searchQuery = value ?? "";
                 ApplySearchFilter();
-            });
-            aside.Add(_searchField);
-            return aside;
+            }, out field, "SEARCH", false, "full");
+            row.style.marginBottom = 8;
+            _searchField = field;
+            return row;
         }
 
         /// <summary>
@@ -154,16 +152,17 @@ namespace CustomScoreboard.UI
         /// </summary>
         private void RefreshUI()
         {
-            if (_panel == null) return;
-            float scrollY = _scrollView != null ? _scrollView.scrollOffset.y : 0f;
+            if (_layer == null) return;
+            var container = ActiveTabContainer();
+            var scroll = container != null ? container.GetFirstAncestorOfType<UITK.ScrollView>() : null;
+            float scrollY = scroll != null ? scroll.scrollOffset.y : 0f;
 
             RebuildTabs();
 
-            if (_scrollView != null && scrollY > 0f)
+            if (scroll != null && scrollY > 0f)
             {
-                var sv = _scrollView;
                 // The new rows have no layout yet; restore once they have been measured.
-                sv.schedule.Execute(() => sv.scrollOffset = new Vector2(0, scrollY));
+                scroll.schedule.Execute(() => scroll.scrollOffset = new Vector2(0, scrollY));
             }
         }
     }
