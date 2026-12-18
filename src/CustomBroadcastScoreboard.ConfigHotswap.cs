@@ -75,25 +75,23 @@ namespace CustomScoreboard.UI
                 // Update internal config reference directly
                 config = newConfig;
                 
-                // Sync colors to ToasterReskinLoader (skip if the user wants TRL team colors left untouched)
+                // Push colours AND names to ToasterReskinLoader together. Names belong inside this
+                // gate: they overwrite the same kind of persisted profile state, so leaving them
+                // outside meant the toggle did not actually govern everything the scorebug writes.
+                // This is a one-way push with no restore - see ToasterReskinLoaderColorSync.
                 if (newConfig.syncTeamColorsToTRL)
                 {
                     Integration.ToasterReskinLoaderColorSync.SyncTeamColors(newConfig.blueTeamColorHex, newConfig.redTeamColorHex);
+                    Integration.ToasterReskinLoaderColorSync.SyncTeamNames(newConfig.blueTeamName, newConfig.redTeamName);
                 }
 
-                // Sync team names to ToasterReskinLoader
-                Integration.ToasterReskinLoaderColorSync.SyncTeamNames(newConfig.blueTeamName, newConfig.redTeamName);
-
-                // Sync minimap colors to ToasterReskinLoader (falls back to team colors if empty)
+                // Sync minimap number colors to ToasterReskinLoader (falls back to team text colors
+                // if empty).
                 if (newConfig.enableMinimapColors)
                 {
-                    Integration.ToasterReskinLoaderColorSync.SyncMinimapColors(
-                        newConfig.blueMinimapPlayerColorHex,
-                        newConfig.redMinimapPlayerColorHex,
+                    Integration.ToasterReskinLoaderColorSync.SyncMinimapNumberColors(
                         newConfig.blueMinimapNumberColorHex,
                         newConfig.redMinimapNumberColorHex,
-                        newConfig.blueTeamColorHex,
-                        newConfig.redTeamColorHex,
                         newConfig.blueTeamTextColorHex,
                         newConfig.redTeamTextColorHex
                     );
@@ -158,11 +156,7 @@ namespace CustomScoreboard.UI
                 // league logo section's center so it stays aligned when widths change.
                 if (leagueLogo != null)
                 {
-                    leagueLogo.style.width = configToUse.leagueLogoWidth;
-                    leagueLogo.style.height = configToUse.leagueLogoHeight;
-                    float sectionCenterX = 280f + (configToUse.leagueLogoSectionWidth / 2f);
-                    leagueLogo.style.left = sectionCenterX - (configToUse.leagueLogoWidth / 2f);
-                    leagueLogo.style.top = (41f - configToUse.leagueLogoHeight) / 2f;
+                    ApplyLeagueLogoLayout(configToUse);
 
                     if (leagueLogoTexture != null)
                     {
@@ -218,6 +212,22 @@ namespace CustomScoreboard.UI
             }
         }
 
+
+        /// <summary>
+        /// Sizes and places the league logo: centred on the league logo section (which sits
+        /// right after the 280px blue section), then nudged by the configured X/Y offsets so a
+        /// preset can shift it without giving up the anchoring. The one place this maths lives.
+        /// </summary>
+        private void ApplyLeagueLogoLayout(ScoreboardConfig c)
+        {
+            if (leagueLogo == null || c == null) return;
+            float sectionCenterX = 280f + (c.leagueLogoSectionWidth / 2f);
+            leagueLogo.style.width = c.leagueLogoWidth;
+            leagueLogo.style.height = c.leagueLogoHeight;
+            leagueLogo.style.left = sectionCenterX - (c.leagueLogoWidth / 2f) + c.leagueLogoOffsetX;
+            leagueLogo.style.top = (ScorebugAnchor.Height - c.leagueLogoHeight) / 2f + c.leagueLogoOffsetY;
+        }
+
         public void UpdatePositionAndScale(ScoreboardConfig liveConfig = null)
         {
             try
@@ -240,12 +250,7 @@ namespace CustomScoreboard.UI
                 // League logo is a child of scoreboardContainer; its position is anchored
                 // to the league logo section and follows scoreboardContainer's scale
                 // automatically. Left depends on leagueLogoSectionWidth so recompute it.
-                if (leagueLogo != null)
-                {
-                    float sectionCenterX = 280f + (configToUse.leagueLogoSectionWidth / 2f);
-                    leagueLogo.style.left = sectionCenterX - (configToUse.leagueLogoWidth / 2f);
-                    leagueLogo.style.top = (41f - configToUse.leagueLogoHeight) / 2f;
-                }
+                ApplyLeagueLogoLayout(configToUse);
             }
             catch (Exception ex)
             {

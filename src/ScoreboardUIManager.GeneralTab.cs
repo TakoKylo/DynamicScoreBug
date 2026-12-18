@@ -7,106 +7,107 @@ namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager
     {
-        private void BuildGeneralTab(VisualElement container)
+        private void BuildGeneralTab(UITK.VisualElement container)
         {
-            // ======================
-            // MAIN TOGGLES (scoreboard and animation enable/disable)
-            // ======================
-            AddSection(container, "GENERAL SETTINGS");
-            
-            container.Add(MakeToggleRow("ENABLE SCOREBOARD", _config.enableCustomScoreboard, (value) => 
+            // ---- Scoreboard ----
+            var scoreboard = AddCfgSection(container, "Scoreboard", "The broadcast scorebug that replaces the game's own.");
+
+            scoreboard.Add(MakeToggleRow("ENABLE SCOREBOARD",
+                "Show the broadcast scorebug and hide the game's scorebug", _config.enableCustomScoreboard, value =>
             {
                 _config.enableCustomScoreboard = value;
                 SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null)
+                if (_scoreboardReference == null) return;
+
+                if (value)
                 {
-                    var customScoreboard = _scoreboardReference as CustomBroadcastScoreboard;
-                    if (customScoreboard != null)
-                    {
-                        if (value)
-                        {
-                            customScoreboard.RefreshScoreboardUI();
-                        }
-                        else
-                        {
-                            customScoreboard.RemoveScoreboardUI();
-                            Scoreboard[] scoreboards = UnityEngine.Object.FindObjectsByType<Scoreboard>(FindObjectsSortMode.None);
-                            foreach (Scoreboard sb in scoreboards)
-                            {
-                                sb.gameObject.SetActive(true);
-                            }
-                            try
-                            {
-                                var uiGameState = MonoBehaviourSingleton<UIManager>.Instance?.GameState;
-                                if (uiGameState != null) uiGameState.Show();
-                            }
-                            catch (Exception e) { Debug.LogError($"[ScoreboardUI] Failed to show UIGameState: {e}"); }
-                        }
-                    }
+                    _scoreboardReference.RefreshScoreboardUI();
+                    return;
                 }
+
+                _scoreboardReference.RemoveScoreboardUI();
+                foreach (Scoreboard sb in UnityEngine.Object.FindObjectsByType<Scoreboard>(FindObjectsSortMode.None))
+                    sb.gameObject.SetActive(true);
+                try
+                {
+                    var uiGameState = MonoBehaviourSingleton<UIManager>.Instance?.GameState;
+                    if (uiGameState != null) uiGameState.Show();
+                }
+                catch (Exception e) { Debug.LogError("[Scoreboard] Failed to show UIGameState: " + e); }
             }));
-            
-            container.Add(MakeToggleRow("ENABLE ANIMATIONS", _config.enableAnimations, (value) => 
+
+            scoreboard.Add(MakeToggleRow("ENABLE ANIMATIONS",
+                "Goal, win, overtime and shootout animations on the scorebug", _config.enableAnimations, value =>
             {
                 _config.enableAnimations = value;
                 SaveScoreboardConfig(_config);
             }));
-            
-            container.Add(MakeToggleRow("ENABLE POPUPS", _config.enablePopups, (value) => 
+
+            scoreboard.Add(MakeToggleRow("ENABLE POPUPS",
+                "Shot speed, save %, lineup and summary popups under the scorebug", _config.enablePopups, value =>
             {
                 _config.enablePopups = value;
                 SaveScoreboardConfig(_config);
             }));
-            
-            container.Add(MakeToggleRow("ENABLE MINIMAP COLORS", _config.enableMinimapColors, (value) =>
+
+            scoreboard.Add(MakeSliderRow("SCOREBOARD OPACITY",
+                "Fill opacity of every section; text stays solid", _config.scoreboardOpacity, 0f, 1f, value =>
             {
-                _config.enableMinimapColors = value;
-                SaveScoreboardConfig(_config);
+                _config.scoreboardOpacity = value;
+                SaveAndReopacity();
             }));
 
-            // When off, the scorebug uses its own team colors but stops pushing them into ToasterReskinLoader,
-            // so TRL's team/equipment/minimap colors can be controlled independently of the scorebug.
-            container.Add(MakeToggleRow("SYNC TEAM COLORS TO TRL", _config.syncTeamColorsToTRL, (value) =>
+            // ---- ToasterReskinLoader ----
+            bool trl = Integration.ToasterReskinLoaderColorSync.IsToasterLoaderAvailable;
+            var trlCard = AddCfgSection(container, "ToasterReskinLoader",
+                trl ? "Installed. While these are on, the scorebug OWNS these values inside ToasterReskinLoader: it overwrites them so jerseys, sticks and the minimap match the broadcast. Switching one off stops the scorebug pushing, but does not put ToasterReskinLoader's previous values back - its own menu is where you set those again."
+                    : "ToasterReskinLoader is not installed. These settings do nothing until it is.");
+
+            trlCard.Add(MakeToggleRow("SYNC TEAM COLORS AND NAMES",
+                "Overwrite ToasterReskinLoader's blue and red team colours and team names with the scorebug's, and switch its custom team colours on. Off stops pushing; it does not restore",
+                _config.syncTeamColorsToTRL, value =>
             {
                 _config.syncTeamColorsToTRL = value;
                 SaveScoreboardConfig(_config);
-                // Re-apply so enabling it pushes colors to TRL immediately.
+                // Re-apply so enabling it pushes to TRL immediately.
                 if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
+            }, enabled: trl));
+
+            trlCard.Add(MakeToggleRow("SYNC MINIMAP NUMBER COLORS",
+                "Overwrite ToasterReskinLoader's minimap player-number colours with the team text colours, or with the minimap number colours under Advanced. Off stops pushing; it does not restore",
+                _config.enableMinimapColors, value =>
+            {
+                _config.enableMinimapColors = value;
+                SaveScoreboardConfig(_config);
+                if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
+            }, enabled: trl));
+
+            // ---- Production staff ----
+            var staff = AddCfgSection(container, "Production staff", "Names shown on the lineup popup. Leave a field empty to hide it.");
+
+            staff.Add(MakeTextRow("PLAY-BY-PLAY", null, _config.playByPlayName, value =>
+            {
+                _config.playByPlayName = value;
+                SaveAndRebuildScoreboard();
+            }));
+            staff.Add(MakeTextRow("COLOR COMMENTATOR", null, _config.colorCommentatorName, value =>
+            {
+                _config.colorCommentatorName = value;
+                SaveAndRebuildScoreboard();
+            }));
+            staff.Add(MakeTextRow("PRODUCER", null, _config.producerName, value =>
+            {
+                _config.producerName = value;
+                SaveAndRebuildScoreboard();
             }));
 
-            container.Add(MakeToggleRow("ENABLE DEBUG LOGS", _config.enableDebugLogs, (value) => 
+            // ---- Debug ----
+            var debug = AddCfgSection(container, "Debug");
+            debug.Add(MakeToggleRow("ENABLE DEBUG LOGS",
+                "Write the scorebug's verbose log lines to Player.log", _config.enableDebugLogs, value =>
             {
                 _config.enableDebugLogs = value;
                 SaveScoreboardConfig(_config);
-            }));
-            
-            Slider opacitySlider = null;
-            TextField opacityField = null;
-            container.Add(MakeSliderRow("SCOREBOARD OPACITY", _config.scoreboardOpacity, 0f, 1f, out opacitySlider, out opacityField, (value) => 
-            {
-                _config.scoreboardOpacity = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.UpdateOpacity(_config);
-            }));
-
-            // ======================
-            // PRODUCTION STAFF (outside advanced settings for easy access)
-            // ======================
-            AddSection(container, "PRODUCTION STAFF");
-            container.Add(MakeTextFieldRow("PLAY-BY-PLAY", _config.playByPlayName, (value) => {
-                _config.playByPlayName = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("COLOR COMMENTATOR", _config.colorCommentatorName, (value) => {
-                _config.colorCommentatorName = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }));
-            container.Add(MakeTextFieldRow("PRODUCER", _config.producerName, (value) => {
-                _config.producerName = value;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
             }));
         }
     }

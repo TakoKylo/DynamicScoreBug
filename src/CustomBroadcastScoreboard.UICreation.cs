@@ -22,29 +22,25 @@ namespace CustomScoreboard.UI
                 // Get config - create default if needed
                 config = LoadScoreboardConfig();
             
-                // Sync colors to ToasterReskinLoader (skip if the user wants TRL team colors left untouched)
+                // Push colours AND names to ToasterReskinLoader together, both governed by the one
+                // toggle. One-way: see ToasterReskinLoaderColorSync for why there is no restore.
                 if (config.syncTeamColorsToTRL)
                 {
                     CustomScoreboard.Integration.ToasterReskinLoaderColorSync.SyncTeamColors(config.blueTeamColorHex, config.redTeamColorHex);
+                    CustomScoreboard.Integration.ToasterReskinLoaderColorSync.SyncTeamNames(config.blueTeamName, config.redTeamName);
                 }
 
-                // Sync minimap colors to ToasterReskinLoader (falls back to team colors if empty)
+                // Sync minimap number colors to ToasterReskinLoader (falls back to team text colors
+                // if empty).
                 if (config.enableMinimapColors)
                 {
-                    CustomScoreboard.Integration.ToasterReskinLoaderColorSync.SyncMinimapColors(
-                        config.blueMinimapPlayerColorHex,
-                        config.redMinimapPlayerColorHex,
+                    CustomScoreboard.Integration.ToasterReskinLoaderColorSync.SyncMinimapNumberColors(
                         config.blueMinimapNumberColorHex,
                         config.redMinimapNumberColorHex,
-                        config.blueTeamColorHex,
-                        config.redTeamColorHex,
                         config.blueTeamTextColorHex,
                         config.redTeamTextColorHex
                     );
                 }
-                
-                // Sync team names to ToasterReskinLoader
-                CustomScoreboard.Integration.ToasterReskinLoaderColorSync.SyncTeamNames(config.blueTeamName, config.redTeamName);
             
                 DebugLog($"[CustomScoreboard] Config loaded: enableCustomScoreboard = {config.enableCustomScoreboard}");
             
@@ -606,12 +602,10 @@ namespace CustomScoreboard.UI
             goalOverlay.Add(goalOverlayLabel);
         }
 
-        // Returns the x position of the center of the league logo section, in scoreboardContainer-local
-        // pixels. Computed from config so it stays stable across scale/translate changes — using the
-        // dynamic layout (GeometryChangedEvent) misfired during transform changes and made the logo
-        // jump positions. blueSection.width is hardcoded to 280 (see CreateBlueSection).
-        private float LeagueLogoSectionCenterX =>
-            280f + (config != null ? config.leagueLogoSectionWidth / 2f : 10f);
+        // The league logo's anchor maths lives in exactly one place now, ApplyLeagueLogoLayout in
+        // CustomBroadcastScoreboard.ConfigHotswap.cs. A LeagueLogoSectionCenterX property used to
+        // duplicate the "280 + half the section width" half of it here; it went unreferenced once
+        // the layout method took over, and a second copy of that constant is how the two drift.
 
         private void AddLeagueLogo(VisualElement root, Texture2D leagueLogoTexture)
         {
@@ -620,11 +614,9 @@ namespace CustomScoreboard.UI
             // section width) so it doesn't depend on Unity's resolved-layout system.
             leagueLogo = new VisualElement();
             leagueLogo.style.position = Position.Absolute;
-            leagueLogo.style.width = config.leagueLogoWidth;
-            leagueLogo.style.height = config.leagueLogoHeight;
-            leagueLogo.style.left = LeagueLogoSectionCenterX - (config.leagueLogoWidth / 2f);
-            leagueLogo.style.top = (ScorebugAnchor.Height - config.leagueLogoHeight) / 2f;
             leagueLogo.pickingMode = PickingMode.Ignore;
+            // Size and anchored position (plus the configured X/Y nudge) - see ApplyLeagueLogoLayout.
+            ApplyLeagueLogoLayout(config);
             if (leagueLogoTexture != null)
             {
                 leagueLogo.style.backgroundImage = new StyleBackground(leagueLogoTexture);
@@ -664,43 +656,15 @@ namespace CustomScoreboard.UI
 
         private CustomScoreboard.ScoreboardConfig LoadScoreboardConfig()
         {
-            try
-            {
-                string configPath = CustomScoreboard.ScoreboardPaths.ConfigPath;
-                
-                if (File.Exists(configPath))
-                {
-                    string json = File.ReadAllText(configPath);
-                    return JsonUtility.FromJson<CustomScoreboard.ScoreboardConfig>(json) ?? new CustomScoreboard.ScoreboardConfig();
-                }
-                else
-                {
-                    // Create default config
-                    var defaultConfig = new CustomScoreboard.ScoreboardConfig();
-                    SaveScoreboardConfig(defaultConfig);
-                    return defaultConfig;
-                }
-            }
-            catch (Exception e)
-            {
-                DebugWarning($"[CustomScoreboard] Failed to load config: {e}");
-                return new CustomScoreboard.ScoreboardConfig();
-            }
+            // Shared with the config panel so both sides read the same file the same way
+            // (legacy-location migration and schema upgrade included).
+            return CustomScoreboard.ScoreboardConfigIO.Load();
         }
 
         private void SaveScoreboardConfig(CustomScoreboard.ScoreboardConfig config)
         {
-            try
-            {
-                Directory.CreateDirectory(CustomScoreboard.ScoreboardPaths.ConfigDir);
-                string json = JsonUtility.ToJson(config, true);
-                File.WriteAllText(CustomScoreboard.ScoreboardPaths.ConfigPath, json);
-                DebugLog("[CustomScoreboard] Config saved");
-            }
-            catch (Exception e)
-            {
-                DebugWarning($"[CustomScoreboard] Failed to save config: " + e);
-            }
+            CustomScoreboard.ScoreboardConfigIO.Save(config);
+            DebugLog("[CustomScoreboard] Config saved");
         }
     }
 }

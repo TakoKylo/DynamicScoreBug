@@ -9,9 +9,9 @@ A custom broadcast-style scoreboard mod for [Puck](https://store.steampowered.co
 - **Popups** — shot speed (per team), save % (per team or both), lineup, scoring summary, period summary, end-of-game summary with player stats.
 - **Shootout support** — separate scoreboard mode with shooter order, hits/misses tracking, win banner.
 - **Three stars** — listens for native and oomtm450_stats announcements.
-- **Settings UI** — in-game config panel via the unified ModMenuHub button. General, Advanced, Presets, Tests tabs; live hot-reload of colors/logos.
+- **Settings UI** — in-game config panel, opened from the **SCOREBUG** button in the pause or main menu. General, Presets, Advanced and Tests tabs with a search box; live hot-reload of colors/logos. Built on the shared Ponce mod design system, so it looks like Competitive Adjustments, MaxPractice and OWP (gold accent).
 - **Preset system** — share JSON preset packs of team configs; export/import via the UI.
-- **TRL color sync** — when ToasterReskinLoader is installed, scoreboard colors push through to equipment colors (sticks, helmets, jerseys).
+- **TRL sync** — when ToasterReskinLoader is installed, the scorebug can push its team colors, team names and minimap player-number colors through to TRL (sticks, helmets, jerseys, minimap icons, announcements). **Both switches default to off**, and upgrading from an older build switches them off once — they used to default on, which was never a deliberate choice, so the sync is always something you opt into. They are a one-way push: while one is on the scorebug overwrites those values inside TRL, and switching it off stops pushing rather than restoring what TRL had before. Use TRL's own menu to set those back. See [`src/Integration/README.md`](src/Integration/README.md) for why there is no restore.
 - **External Stats mod integration** — when `oomtm450_stats` is installed, the advanced summary panel surfaces hits, passes, takeaways, plus/minus, time on ice, save details.
 
 ## Building
@@ -51,7 +51,13 @@ Two JSON files live in `<Puck install>\config\ModHub\Scoreboard\`:
 - **`CustomScoreboard.json`** — main config (team names, colors, layout, animations, fonts, popups).
 - **`ScoreboardPresets.json`** — saved team/size presets you can apply from the UI.
 
-Both auto-migrate from older locations and reload at runtime. The in-game settings UI (opened via the `Modifications` button in the main/pause menu) provides a friendlier editor.
+Both auto-migrate from older locations and reload at runtime. The in-game settings UI (the `SCOREBUG` button in the pause or main menu) provides a friendlier editor.
+
+Notes on hand-editing `ScoreboardPresets.json` (or a workshop pack's copy):
+
+- Numbers use a `.` decimal point regardless of your system locale. Files written by older builds on comma-decimal locales (`1,68`) still load.
+- Any field you leave out falls back to its default, so a partial preset is fine.
+- `leagueLogoOffsetX` / `leagueLogoOffsetY` nudge the league logo from the centre of its section (0,0 = centred). Files without `"formatVersion": 2` are treated as pre-anchoring and their league logo offsets are ignored, since they held an absolute position under the old layout. Export a pack from the UI to get a file in the current format.
 
 ## Chat commands
 
@@ -79,9 +85,12 @@ src/
                                   popups, summaries, shootout, stats integration)
   ScoreboardConfig.cs           — config schema and path resolution
   ScoreboardUIManager*.cs       — in-game settings UI (tabs, controls, presets, search, export)
-  ModMenuHub.cs                 — shared menu button hub used by Ponce mods
+  ScorebugTheme.cs              — the shared Ponce design system (palette + widget factories), ported from
+                                  CompetitiveAdjustments' DashFall.Theme.cs with a gold accent
+  ScorebugMenuButton.cs         — the SCOREBUG button in the main and pause menus
   Integration/
-    ToasterReskinLoaderColorSync.cs — reflection-based bridge to TRL
+    ToasterReskinLoaderColorSync.cs  — reflection-based bridge to TRL (colors, names, minimap numbers)
+    ToasterReskinLoaderPresetSync.cs — links team presets to TRL presets
 ```
 
 ## Status

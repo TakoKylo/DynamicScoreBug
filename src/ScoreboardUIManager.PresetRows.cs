@@ -1,3 +1,15 @@
+// ScoreboardUIManager.PresetRows.cs - the rows on the PRESETS tab.
+//
+// Built-in presets are listed directly; presets from workshop packs are grouped under a
+// collapsible header per pack (a pack can hold thirty teams). Every edit writes the presets
+// file and rebuilds the tab, since reordering and removing shift the indices the rows hold.
+//
+// One structural thing to know: presets live in ONE flat list but are DISPLAYED grouped by pack,
+// and a row carries its index into that flat list. The workshop scanner appends pack presets
+// after the user's own, and a newly saved preset is appended after THOSE, so a group's indices
+// are not contiguous. Reordering therefore has to step to the previous/next index within the
+// same group, never index +/- 1, or the arrows swap a preset with one from another pack.
+
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -9,575 +21,535 @@ namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager
     {
-        // Display string for "no linked TRL preset" in the per-row selector.
+        private const string BuiltInPackName = "Built-in";
         private const string NoTrlPresetLabel = "(none)";
+
+        // Marks a pack group the user opened by hand, so clearing the search box restores it
+        // instead of collapsing everything.
+        private const string PackGroupOpenClass = "cfg-group-user-open";
 
         // Names of TRL presets, refreshed each time the preset rows are (re)built.
         private List<string> _trlPresetNames = new List<string>();
 
-        private void RefreshPresetRows()
+        private static bool IsBuiltIn(string packName)
         {
-            _presetRows.Clear();
-            _presetRowsRoot?.Clear();
+            return string.IsNullOrEmpty(packName) || packName == BuiltInPackName;
+        }
 
-            // Ensure presets are loaded
-            if (_presetsConfig == null)
-            {
-                _presetsConfig = LoadPresetsConfig();
-            }
+        // ========== TEAM PRESETS ==========
+
+        private void BuildTeamPresetRows(UITK.VisualElement root)
+        {
+            root.Clear();
+            if (_presetsConfig == null) _presetsConfig = LoadPresetsConfig();
 
             // Cache the list of TRL presets once per rebuild (each call reads from disk).
             _trlPresetNames = Integration.ToasterReskinLoaderPresetSync.GetPresetNames();
-            
-            // Group presets by pack name
-            var groupedPresets = new Dictionary<string, List<(TeamPreset preset, int index)>>();
-            
-            for (int i = 0; i < _presetsConfig.teamPresets.Count; i++)
+
+            var groups = GroupByPack(_presetsConfig.teamPresets.Select(p => p.packName).ToList());
+
+            if (_presetsConfig.teamPresets.Count == 0)
+                root.Add(ScorebugTheme.MakeNote("No team presets yet. Set up a side under ADVANCED, then save it below.", ScorebugTheme.TextDim));
+
+            foreach (var group in groups)
             {
-                var preset = _presetsConfig.teamPresets[i];
-                string packName = string.IsNullOrEmpty(preset.packName) ? "Built-in" : preset.packName;
-                
-                if (!groupedPresets.ContainsKey(packName))
-                {
-                    groupedPresets[packName] = new List<(TeamPreset, int)>();
-                }
-                groupedPresets[packName].Add((preset, i));
-            }
-            
-            // Create sections for each pack
-            foreach (var pack in groupedPresets.OrderBy(kvp => kvp.Key == "Built-in" ? 0 : 1).ThenBy(kvp => kvp.Key))
-            {
-                string packName = pack.Key;
-                var presets = pack.Value;
-                
-                // Built-in presets are shown directly without a collapsible section
-                if (packName == "Built-in")
-                {
-                    foreach (var (preset, index) in presets)
-                    {
-                        CreatePresetRowInContainer(preset, index, _presetRowsRoot);
-                    }
-                }
-                else
-                {
-                    // Workshop packs get a collapsible section
-                    var packToggleButton = new UITK.Button();
-                    packToggleButton.text = $"▶ {packName}";
-                    packToggleButton.style.height = 40;
-                    packToggleButton.style.marginTop = 5;
-                    packToggleButton.style.marginBottom = 5;
-                    packToggleButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-                    packToggleButton.style.paddingLeft = 15;
-                    styleButton(packToggleButton);
-                    
-                    var packContainer = new VisualElement();
-                    packContainer.style.display = DisplayStyle.None;
-                    packContainer.style.paddingLeft = 10;
-                    
-                    packToggleButton.clicked += () =>
-                    {
-                        bool isExpanded = packContainer.style.display == DisplayStyle.Flex;
-                        packContainer.style.display = isExpanded ? DisplayStyle.None : DisplayStyle.Flex;
-                        packToggleButton.text = isExpanded ? $"▶ {packName}" : $"▼ {packName}";
-                    };
-                    
-                    _presetRowsRoot.Add(packToggleButton);
-                    _presetRowsRoot.Add(packContainer);
-                    
-                    // Add presets for this pack
-                    foreach (var (preset, index) in presets)
-                    {
-                        CreatePresetRowInContainer(preset, index, packContainer);
-                    }
-                }
+                UITK.VisualElement target = root;
+                if (!IsBuiltIn(group.Key))
+                    target = MakePackGroup(root, group.Key, group.Value.Count);
+
+                foreach (int index in group.Value)
+                    target.Add(MakeTeamPresetRow(_presetsConfig.teamPresets[index], index, group.Value, IsBuiltIn(group.Key)));
             }
         }
-        
-        private void AddPresetRow(bool isBlue, string defaultName)
+
+        private UITK.VisualElement MakeTeamPresetRow(TeamPreset preset, int index, List<int> siblings, bool editable)
         {
-            // Ensure presets are loaded
-            if (_presetsConfig == null)
-            {
-                _presetsConfig = LoadPresetsConfig();
-            }
-            
-            // Create preset from current blue or red side settings
-            TeamPreset newPreset;
-            if (isBlue)
-            {
-                newPreset = _config.CreateBluePresetFromCurrent(defaultName);
-            }
-            else
-            {
-                newPreset = _config.CreateRedPresetFromCurrent(defaultName);
-            }
-            
-            _presetsConfig.teamPresets.Add(newPreset);
-            SavePresetsConfig(_presetsConfig);
-            RefreshPresetRows();
-        }
-        
-        private void CreatePresetRowInContainer(TeamPreset preset, int index, VisualElement container)
-        {
-            var model = new PresetRow { presetIndex = index, isBluePreset = false }; // isBluePreset no longer needed
-            
-            var row = new VisualElement();
-            row.style.flexDirection = FlexDirection.Row;
-            row.style.alignItems = Align.Center;
-            row.style.height = 50;
-            row.style.marginBottom = 10;
-            row.style.backgroundColor = new StyleColor(RowBg);
-            row.style.paddingLeft = 12;
-            row.style.paddingRight = 10;
-            row.style.paddingTop = 8;
-            row.style.paddingBottom = 8;
-            
-            // Name text field
-            var nameField = new UITK.TextField { value = preset.presetName };
-            MakeReadable(nameField);
+            var row = ScorebugTheme.MakeRow(false);
+            MarkSearchable(row, preset.presetName, preset.teamName, preset.packName);
+
+            // Name: editable for the user's own presets, read-only for pack presets.
+            var nameField = new UITK.TextField { value = preset.presetName ?? "" };
+            ScorebugTheme.StyleTextField(nameField, editable ? ScorebugTheme.TextPrimary : ScorebugTheme.TextMuted);
             nameField.style.flexGrow = 1;
-            nameField.style.marginRight = 8;
-            nameField.RegisterValueChangedCallback(evt =>
+            nameField.style.flexShrink = 1;
+            nameField.style.minWidth = 120;
+            nameField.style.height = 32;
+            nameField.style.marginRight = ScorebugTheme.GAP;
+            nameField.isReadOnly = !editable;
+            if (editable)
             {
-                // Update preset name
-                if (index < _presetsConfig.teamPresets.Count)
+                Action commit = () =>
                 {
-                    _presetsConfig.teamPresets[index].presetName = evt.newValue;
+                    if (index >= _presetsConfig.teamPresets.Count) return;
+                    string v = nameField.value ?? "";
+                    if (v == _presetsConfig.teamPresets[index].presetName) return;
+                    _presetsConfig.teamPresets[index].presetName = v;
+                    row.userData = v + " " + preset.teamName;
                     SavePresetsConfig(_presetsConfig);
-                }
-            });
+                };
+                nameField.RegisterCallback<UITK.FocusOutEvent>(_ => commit());
+                nameField.RegisterCallback<UITK.KeyDownEvent>(e => { if (IsEnter(e)) { commit(); e.StopPropagation(); } });
+            }
             row.Add(nameField);
-            
-            // Up arrow button (only show if not the first preset)
-            if (index > 0)
+
+            // A small swatch of the preset's colours so a list of names is scannable.
+            row.Add(MakePresetSwatch(preset.teamColorHex, preset.teamTextColorHex));
+
+            bool hasTrlControl = AddTrlLinkControl(row, preset, index, editable);
+
+            // The actions go into one cluster rather than straight onto the row. If the row has to
+            // wrap, the whole group moves to the second line together. Wrapping the raw children
+            // instead broke the line between LEFT and RIGHT, stranding RIGHT alone at the far left
+            // under the name field, at the opposite end of the row from LEFT - which is an easy way
+            // to apply a team to the wrong side. flexGrow plus FlexEnd keeps the cluster hard right
+            // on whichever line it lands.
+            var actions = new UITK.VisualElement();
+            actions.style.flexDirection = UITK.FlexDirection.Row;
+            actions.style.alignItems = UITK.Align.Center;
+            actions.style.flexShrink = 0;
+            actions.style.justifyContent = UITK.Justify.FlexEnd;
+
+            // Grow only on the row that can wrap. There the cluster lands alone on line two and
+            // growing is what lets FlexEnd push it right. On a single line it buys nothing - the
+            // cluster is the last child, so it is already hard right - and it would split the free
+            // space with the name field, which also grows, truncating long names for no reason.
+            actions.style.flexGrow = hasTrlControl ? 1 : 0;
+
+            if (editable)
             {
-                var upBtn = new UITK.Button(() =>
+                AddReorderButtons(actions, index, siblings, (a, b) =>
                 {
-                    if (index > 0 && index < _presetsConfig.teamPresets.Count)
-                    {
-                        // Swap with previous preset
-                        var temp = _presetsConfig.teamPresets[index];
-                        _presetsConfig.teamPresets[index] = _presetsConfig.teamPresets[index - 1];
-                        _presetsConfig.teamPresets[index - 1] = temp;
-                        SavePresetsConfig(_presetsConfig);
-                        RefreshPresetRows();
-                    }
+                    var tmp = _presetsConfig.teamPresets[a];
+                    _presetsConfig.teamPresets[a] = _presetsConfig.teamPresets[b];
+                    _presetsConfig.teamPresets[b] = tmp;
+                    SavePresetsConfig(_presetsConfig);
+                    RefreshUI();
                 });
-                upBtn.text = "▲";
-                styleButton(upBtn);
-                // Override styleButton defaults AFTER calling it
-                upBtn.style.width = 28;
-                upBtn.style.minWidth = 28;
-                upBtn.style.maxWidth = 28;
-                upBtn.style.height = 30;
-                upBtn.style.marginRight = 4;
-                upBtn.style.marginLeft = 0;
-                upBtn.style.fontSize = 12;
-                upBtn.style.paddingLeft = 0;
-                upBtn.style.paddingRight = 0;
-                upBtn.style.paddingTop = 0;
-                upBtn.style.paddingBottom = 0;
-                upBtn.style.flexGrow = 0;
-                upBtn.style.flexShrink = 0;
-                row.Add(upBtn);
-            }
-            
-            // Down arrow button (only show if not the last preset)
-            if (index < _presetsConfig.teamPresets.Count - 1)
-            {
-                var downBtn = new UITK.Button(() =>
+
+                var removeBtn = new UITK.Button(() =>
                 {
-                    if (index >= 0 && index < _presetsConfig.teamPresets.Count - 1)
-                    {
-                        // Swap with next preset
-                        var temp = _presetsConfig.teamPresets[index];
-                        _presetsConfig.teamPresets[index] = _presetsConfig.teamPresets[index + 1];
-                        _presetsConfig.teamPresets[index + 1] = temp;
-                        SavePresetsConfig(_presetsConfig);
-                        RefreshPresetRows();
-                    }
-                });
-                downBtn.text = "▼";
-                styleButton(downBtn);
-                // Override styleButton defaults AFTER calling it
-                downBtn.style.width = 28;
-                downBtn.style.minWidth = 28;
-                downBtn.style.maxWidth = 28;
-                downBtn.style.height = 30;
-                downBtn.style.marginRight = 8;
-                downBtn.style.marginLeft = 0;
-                downBtn.style.fontSize = 12;
-                downBtn.style.paddingLeft = 0;
-                downBtn.style.paddingRight = 0;
-                downBtn.style.paddingTop = 0;
-                downBtn.style.paddingBottom = 0;
-                downBtn.style.flexGrow = 0;
-                downBtn.style.flexShrink = 0;
-                row.Add(downBtn);
-            }
-            
-            // Remove button
-            var removeBtn = new UITK.Button(() =>
-            {
-                if (index < _presetsConfig.teamPresets.Count)
-                {
+                    if (index >= _presetsConfig.teamPresets.Count) return;
                     _presetsConfig.teamPresets.RemoveAt(index);
                     SavePresetsConfig(_presetsConfig);
-                    RefreshPresetRows();
-                }
-            });
-            removeBtn.text = "REMOVE";
-            removeBtn.style.width = 80;
-            removeBtn.style.height = 30;
-            removeBtn.style.marginRight = 8;
-            styleButton(removeBtn);
-            row.Add(removeBtn);
+                    RefreshUI();
+                }) { text = "Remove" };
+                ScorebugTheme.StyleCompactButton(removeBtn);
+                ScorebugTheme.AddDangerHover(removeBtn, ScorebugTheme.ButtonBg);
+                actions.Add(removeBtn);
+            }
 
-            // Optional link to a ToasterReskinLoader preset. The selector only appears when TRL's
-            // preset system is installed (or this preset already has a saved link, so it isn't lost).
-            // When set, applying this team preset to a side also applies the chosen TRL preset to it.
+            var applyLeft = new UITK.Button(() => ApplyTeamPreset(preset, true)) { text = "Left" };
+            ScorebugTheme.StyleCompactButton(applyLeft);
+            applyLeft.style.minWidth = 72;
+            ScorebugTheme.AddButtonFlash(applyLeft);
+            actions.Add(applyLeft);
+
+            var applyRight = new UITK.Button(() => ApplyTeamPreset(preset, false)) { text = "Right" };
+            ScorebugTheme.StyleCompactButton(applyRight);
+            applyRight.style.minWidth = 72;
+            ScorebugTheme.AddButtonFlash(applyRight);
+            actions.Add(applyRight);
+
+            row.Add(actions);
+
+            // Only the ToasterReskinLoader build of this row is too wide for the panel at its
+            // 720px floor. The common case stays NoWrap, which keeps the name field's flexShrink
+            // doing its job: wrapping picks lines from each child's content size, so a long preset
+            // name would otherwise claim a whole line instead of simply shortening.
+            if (hasTrlControl) row.style.flexWrap = UITK.Wrap.Wrap;
+
+            return row;
+        }
+
+        /// <summary>
+        /// The optional link to a ToasterReskinLoader preset, applied to whichever side this team
+        /// preset is applied to. Only the user's own presets get an editable picker: a workshop
+        /// pack's presets are re-read from the pack folder on every launch and never written to
+        /// the user's file, so a link set on one would silently vanish on restart. A pack preset
+        /// that ships with a link shows it as plain text instead.
+        /// </summary>
+        /// <returns>True when it actually added controls, so the caller knows the row got wider.</returns>
+        private bool AddTrlLinkControl(UITK.VisualElement row, TeamPreset preset, int index, bool editable)
+        {
             string storedTrl = preset.trlPresetName ?? "";
-            if (Integration.ToasterReskinLoaderPresetSync.IsPresetSystemAvailable || !string.IsNullOrEmpty(storedTrl))
+            bool available = Integration.ToasterReskinLoaderPresetSync.IsPresetSystemAvailable;
+            if (!available && storedTrl.Length == 0) return false;
+
+            var trlLabel = ScorebugTheme.MakeLabel("TRL", 11, ScorebugTheme.TextMuted);
+            trlLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
+            trlLabel.style.letterSpacing = 2;
+            trlLabel.style.marginLeft = 4;
+            trlLabel.style.flexShrink = 0;
+            row.Add(trlLabel);
+
+            if (!editable)
             {
-                var trlLabel = new UITK.Label("TRL");
-                MakeReadable(trlLabel);
-                trlLabel.style.fontSize = 16;
-                trlLabel.style.marginRight = 4;
-                row.Add(trlLabel);
-
-                var trlChoices = new List<string> { NoTrlPresetLabel };
-                trlChoices.AddRange(_trlPresetNames);
-                // Keep an orphaned saved value selectable so it isn't silently dropped (e.g. TRL not loaded yet).
-                if (!string.IsNullOrEmpty(storedTrl) && !trlChoices.Contains(storedTrl))
-                    trlChoices.Add(storedTrl);
-
-                var trlDropdown = new UITK.DropdownField { choices = trlChoices };
-                trlDropdown.value = string.IsNullOrEmpty(storedTrl) ? NoTrlPresetLabel : storedTrl;
-                trlDropdown.style.width = 150;
-                trlDropdown.style.height = 30;
-                trlDropdown.style.marginRight = 8;
-                StyleDropdown(trlDropdown);
-                trlDropdown.RegisterValueChangedCallback(evt =>
-                {
-                    if (index < _presetsConfig.teamPresets.Count)
-                    {
-                        _presetsConfig.teamPresets[index].trlPresetName =
-                            evt.newValue == NoTrlPresetLabel ? "" : evt.newValue;
-                        SavePresetsConfig(_presetsConfig);
-                    }
-                });
-                row.Add(trlDropdown);
+                var shown = ScorebugTheme.MakeLabel(storedTrl.Length > 0 ? storedTrl : NoTrlPresetLabel, 12, ScorebugTheme.TextDim);
+                shown.style.marginLeft = ScorebugTheme.GAP;
+                shown.style.marginRight = 0;
+                shown.style.flexShrink = 0;
+                shown.style.whiteSpace = UITK.WhiteSpace.NoWrap;
+                row.Add(shown);
+                return true;
             }
 
-            // Add BOTH apply buttons for all presets (can apply any preset to either side)
-            // Apply to Blue button
-            var applyBlueBtn = new UITK.Button(() =>
+            var trlChoices = new List<string> { NoTrlPresetLabel };
+            trlChoices.AddRange(_trlPresetNames);
+            // Keep an orphaned saved value selectable so it isn't silently dropped.
+            if (storedTrl.Length > 0 && !trlChoices.Contains(storedTrl))
+                trlChoices.Add(storedTrl);
+
+            int trlIndex = storedTrl.Length == 0 ? 0 : Math.Max(0, trlChoices.IndexOf(storedTrl));
+            var trlPicker = ScorebugTheme.MakePicker(trlChoices, trlIndex, value =>
             {
-                _config.blueTeamName = preset.teamName;
-                _config.blueTeamColorHex = preset.teamColorHex;
-                _config.blueTeamTextColorHex = preset.teamTextColorHex;
-                _config.blueBorderColorHex = preset.borderColorHex;
-                _config.blueGradientLeftColorHex = preset.gradientLeftColorHex;
-                _config.blueGradientRightColorHex = preset.gradientRightColorHex;
-                _config.blueTeamLogoFile = preset.logoFile;
-                _config.blueLogoWidth = preset.logoWidth;
-                _config.blueLogoHeight = preset.logoHeight;
-                _config.blueLogoOffsetX = preset.logoOffsetX;
-                _config.blueLogoOffsetY = preset.logoOffsetY;
-                _config.blueMinimapPlayerColorHex = preset.minimapPlayerColorHex;
-                _config.blueMinimapNumberColorHex = preset.minimapNumberColorHex;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-
-                // Apply the linked ToasterReskinLoader preset to the same (blue/left) side, if any.
-                Integration.ToasterReskinLoaderPresetSync.ApplyPresetByName(preset.trlPresetName, true);
-
-                // Refresh the UI panel to show new config values
-                RefreshUI();
-            });
-            applyBlueBtn.text = "APPLY LEFT";
-            applyBlueBtn.style.width = 100;
-            applyBlueBtn.style.height = 30;
-            applyBlueBtn.style.marginRight = 8;
-            styleButton(applyBlueBtn);
-            row.Add(applyBlueBtn);
-            
-            // Apply to Red button
-            var applyRedBtn = new UITK.Button(() =>
-            {
-                _config.redTeamName = preset.teamName;
-                _config.redTeamColorHex = preset.teamColorHex;
-                _config.redTeamTextColorHex = preset.teamTextColorHex;
-                _config.redBorderColorHex = preset.borderColorHex;
-                _config.redGradientLeftColorHex = preset.gradientLeftColorHex;
-                _config.redGradientRightColorHex = preset.gradientRightColorHex;
-                _config.redTeamLogoFile = preset.logoFile;
-                _config.redLogoWidth = preset.logoWidth;
-                _config.redLogoHeight = preset.logoHeight;
-                _config.redLogoOffsetX = preset.logoOffsetX;
-                _config.redLogoOffsetY = preset.logoOffsetY;
-                _config.redMinimapPlayerColorHex = preset.minimapPlayerColorHex;
-                _config.redMinimapNumberColorHex = preset.minimapNumberColorHex;
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-
-                // Apply the linked ToasterReskinLoader preset to the same (red/right) side, if any.
-                Integration.ToasterReskinLoaderPresetSync.ApplyPresetByName(preset.trlPresetName, false);
-
-                // Refresh the UI panel to show new config values
-                RefreshUI();
-            });
-            applyRedBtn.text = "APPLY RIGHT";
-            applyRedBtn.style.width = 110;
-            applyRedBtn.style.height = 30;
-            styleButton(applyRedBtn);
-            row.Add(applyRedBtn);
-            
-            model.nameField = nameField;
-            model.row = row;
-            _presetRows.Add(model);
-            container.Add(row);
+                if (index >= _presetsConfig.teamPresets.Count) return;
+                _presetsConfig.teamPresets[index].trlPresetName = value == NoTrlPresetLabel ? "" : value;
+                SavePresetsConfig(_presetsConfig);
+            }, 150f);
+            trlPicker.style.height = 32;
+            row.Add(trlPicker);
+            return true;
         }
-        
-        private void RefreshSizePresetRows()
+
+        private void ApplyTeamPreset(TeamPreset preset, bool blueSide)
         {
-            _sizePresetRows.Clear();
-            _sizePresetRowsRoot?.Clear();
-            
-            // Ensure presets are loaded
-            if (_presetsConfig == null)
-            {
-                _presetsConfig = LoadPresetsConfig();
-            }
-            
-            // Group presets by pack name
-            var groupedPresets = new Dictionary<string, List<(SizePreset preset, int index)>>();
-            
-            for (int i = 0; i < _presetsConfig.sizePresets.Count; i++)
-            {
-                var preset = _presetsConfig.sizePresets[i];
-                string packName = string.IsNullOrEmpty(preset.packName) ? "Built-in" : preset.packName;
-                
-                if (!groupedPresets.ContainsKey(packName))
-                {
-                    groupedPresets[packName] = new List<(SizePreset, int)>();
-                }
-                groupedPresets[packName].Add((preset, i));
-            }
-            
-            // Create sections for each pack
-            foreach (var pack in groupedPresets.OrderBy(kvp => kvp.Key == "Built-in" ? 0 : 1).ThenBy(kvp => kvp.Key))
-            {
-                string packName = pack.Key;
-                var presets = pack.Value;
-                
-                // Built-in presets are shown directly without a collapsible section
-                if (packName == "Built-in")
-                {
-                    foreach (var (preset, index) in presets)
-                    {
-                        CreateSizePresetRowInContainer(preset, index, _sizePresetRowsRoot);
-                    }
-                }
-                else
-                {
-                    // Workshop packs get a collapsible section
-                    var packToggleButton = new UITK.Button();
-                    packToggleButton.text = $"▶ {packName}";
-                    packToggleButton.style.height = 40;
-                    packToggleButton.style.marginTop = 5;
-                    packToggleButton.style.marginBottom = 5;
-                    packToggleButton.style.unityTextAlign = TextAnchor.MiddleLeft;
-                    packToggleButton.style.paddingLeft = 15;
-                    styleButton(packToggleButton);
-                    
-                    var packContainer = new VisualElement();
-                    packContainer.style.display = DisplayStyle.None;
-                    packContainer.style.paddingLeft = 10;
-                    
-                    packToggleButton.clicked += () =>
-                    {
-                        bool isExpanded = packContainer.style.display == DisplayStyle.Flex;
-                        packContainer.style.display = isExpanded ? DisplayStyle.None : DisplayStyle.Flex;
-                        packToggleButton.text = isExpanded ? $"▶ {packName}" : $"▼ {packName}";
-                    };
-                    
-                    _sizePresetRowsRoot.Add(packToggleButton);
-                    _sizePresetRowsRoot.Add(packContainer);
-                    
-                    // Add presets for this pack
-                    foreach (var (preset, index) in presets)
-                    {
-                        CreateSizePresetRowInContainer(preset, index, packContainer);
-                    }
-                }
-            }
+            FlushDebounced();
+            if (blueSide) _config.ApplyTeamPresetToBlue(preset);
+            else _config.ApplyTeamPresetToRed(preset);
+            SaveScoreboardConfig(_config);
+            if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
+
+            // Apply the linked ToasterReskinLoader preset to the same side, if any.
+            Integration.ToasterReskinLoaderPresetSync.ApplyPresetByName(preset.trlPresetName, blueSide);
+
+            // The ADVANCED rows show the new values.
+            RefreshUI();
         }
-        
-        private void AddSizePresetRow(string defaultName)
+
+        private void AddPresetRow(bool isBlue, string defaultName)
         {
-            // Ensure presets are loaded
-            if (_presetsConfig == null)
-            {
-                _presetsConfig = LoadPresetsConfig();
-            }
-            
-            // Create preset from current size settings
-            SizePreset newPreset = _config.CreateSizePresetFromCurrent(defaultName);
-            
-            _presetsConfig.sizePresets.Add(newPreset);
+            FlushDebounced();
+            if (_presetsConfig == null) _presetsConfig = LoadPresetsConfig();
+
+            TeamPreset newPreset = isBlue
+                ? _config.CreateBluePresetFromCurrent(defaultName)
+                : _config.CreateRedPresetFromCurrent(defaultName);
+
+            InsertOwnPreset(_presetsConfig.teamPresets, newPreset, p => p.packName);
             SavePresetsConfig(_presetsConfig);
-            RefreshSizePresetRows();
+            RefreshUI();
         }
-        
-        private void CreateSizePresetRowInContainer(SizePreset preset, int index, VisualElement container)
+
+        // ========== SIZE PRESETS ==========
+
+        private void BuildSizePresetRows(UITK.VisualElement root)
         {
-            var model = new SizePresetRow { presetIndex = index };
-            
-            var row = new VisualElement();
-            row.style.flexDirection = FlexDirection.Row;
-            row.style.alignItems = Align.Center;
-            row.style.height = 50;
-            row.style.marginBottom = 10;
-            row.style.backgroundColor = new StyleColor(RowBg);
-            row.style.paddingLeft = 12;
-            row.style.paddingRight = 10;
-            row.style.paddingTop = 8;
-            row.style.paddingBottom = 8;
-            
-            // Name text field
-            var nameField = new UITK.TextField { value = preset.presetName };
-            MakeReadable(nameField);
+            root.Clear();
+            if (_presetsConfig == null) _presetsConfig = LoadPresetsConfig();
+
+            var groups = GroupByPack(_presetsConfig.sizePresets.Select(p => p.packName).ToList());
+
+            if (_presetsConfig.sizePresets.Count == 0)
+                root.Add(ScorebugTheme.MakeNote("No size presets yet. Lay the scorebug out under ADVANCED, then save it below.", ScorebugTheme.TextDim));
+
+            foreach (var group in groups)
+            {
+                UITK.VisualElement target = root;
+                if (!IsBuiltIn(group.Key))
+                    target = MakePackGroup(root, group.Key, group.Value.Count);
+
+                foreach (int index in group.Value)
+                    target.Add(MakeSizePresetRow(_presetsConfig.sizePresets[index], index, group.Value, IsBuiltIn(group.Key)));
+            }
+        }
+
+        private UITK.VisualElement MakeSizePresetRow(SizePreset preset, int index, List<int> siblings, bool editable)
+        {
+            var row = ScorebugTheme.MakeRow(false);
+            MarkSearchable(row, preset.presetName, preset.packName);
+
+            var nameField = new UITK.TextField { value = preset.presetName ?? "" };
+            ScorebugTheme.StyleTextField(nameField, editable ? ScorebugTheme.TextPrimary : ScorebugTheme.TextMuted);
             nameField.style.flexGrow = 1;
-            nameField.style.marginRight = 8;
-            nameField.RegisterValueChangedCallback(evt =>
+            nameField.style.flexShrink = 1;
+            nameField.style.minWidth = 120;
+            nameField.style.height = 32;
+            nameField.style.marginRight = ScorebugTheme.GAP;
+            nameField.isReadOnly = !editable;
+            if (editable)
             {
-                // Update preset name
-                if (index < _presetsConfig.sizePresets.Count)
+                Action commit = () =>
                 {
-                    _presetsConfig.sizePresets[index].presetName = evt.newValue;
+                    if (index >= _presetsConfig.sizePresets.Count) return;
+                    string v = nameField.value ?? "";
+                    string old = _presetsConfig.sizePresets[index].presetName;
+                    if (v == old) return;
+                    _presetsConfig.sizePresets[index].presetName = v;
+                    row.userData = v;
                     SavePresetsConfig(_presetsConfig);
-                }
-            });
+
+                    // selectedSizePreset tracks the applied preset BY NAME, so renaming the one
+                    // that is currently applied has to carry the name across or the ACTIVE pill
+                    // silently moves to nothing.
+                    //
+                    // Only when no OTHER preset still holds the old name, for the same reason the
+                    // remove path below checks: duplicate names are easy to make, and carrying the
+                    // name to THIS row would otherwise hand the pill to a preset that was never
+                    // applied while the scorebug keeps drawing the one that was. The line above has
+                    // already renamed this entry, so any remaining match is a genuine other preset.
+                    if (!string.IsNullOrEmpty(old) && _config.selectedSizePreset == old
+                        && !_presetsConfig.sizePresets.Any(p => p.presetName == old))
+                    {
+                        _config.selectedSizePreset = v;
+                        SaveScoreboardConfig(_config);
+                    }
+                };
+                nameField.RegisterCallback<UITK.FocusOutEvent>(_ => commit());
+                nameField.RegisterCallback<UITK.KeyDownEvent>(e => { if (IsEnter(e)) { commit(); e.StopPropagation(); } });
+            }
             row.Add(nameField);
-            
-            // Up arrow button (only show if not the first preset)
-            if (index > 0)
+
+            // A one-line readout of what the preset does, so the list is scannable.
+            var summary = ScorebugTheme.MakeLabel(
+                "x " + Fmt(preset.scoreboardX, "0") + "  y " + Fmt(preset.scoreboardY, "0") + "  scale " + Fmt(preset.scoreboardScale, "0.##"),
+                11, ScorebugTheme.TextMuted);
+            summary.style.marginRight = ScorebugTheme.GAP;
+            summary.style.flexShrink = 0;
+            summary.style.whiteSpace = UITK.WhiteSpace.NoWrap;
+            row.Add(summary);
+
+            bool active = !string.IsNullOrEmpty(_config.selectedSizePreset) && _config.selectedSizePreset == preset.presetName;
+            if (active) row.Add(ScorebugTheme.MakeStatePill("ACTIVE", true));
+
+            if (editable)
             {
-                var upBtn = new UITK.Button(() =>
+                AddReorderButtons(row, index, siblings, (a, b) =>
                 {
-                    if (index > 0 && index < _presetsConfig.sizePresets.Count)
-                    {
-                        // Swap with previous preset
-                        var temp = _presetsConfig.sizePresets[index];
-                        _presetsConfig.sizePresets[index] = _presetsConfig.sizePresets[index - 1];
-                        _presetsConfig.sizePresets[index - 1] = temp;
-                        SavePresetsConfig(_presetsConfig);
-                        RefreshSizePresetRows();
-                    }
-                });
-                upBtn.text = "▲";
-                styleButton(upBtn);
-                upBtn.style.width = 28;
-                upBtn.style.minWidth = 28;
-                upBtn.style.maxWidth = 28;
-                upBtn.style.height = 30;
-                upBtn.style.marginRight = 4;
-                upBtn.style.marginLeft = 0;
-                upBtn.style.fontSize = 12;
-                upBtn.style.paddingLeft = 0;
-                upBtn.style.paddingRight = 0;
-                upBtn.style.paddingTop = 0;
-                upBtn.style.paddingBottom = 0;
-                upBtn.style.flexGrow = 0;
-                upBtn.style.flexShrink = 0;
-                row.Add(upBtn);
-            }
-            
-            // Down arrow button (only show if not the last preset)
-            if (index < _presetsConfig.sizePresets.Count - 1)
-            {
-                var downBtn = new UITK.Button(() =>
-                {
-                    if (index >= 0 && index < _presetsConfig.sizePresets.Count - 1)
-                    {
-                        // Swap with next preset
-                        var temp = _presetsConfig.sizePresets[index];
-                        _presetsConfig.sizePresets[index] = _presetsConfig.sizePresets[index + 1];
-                        _presetsConfig.sizePresets[index + 1] = temp;
-                        SavePresetsConfig(_presetsConfig);
-                        RefreshSizePresetRows();
-                    }
-                });
-                downBtn.text = "▼";
-                styleButton(downBtn);
-                downBtn.style.width = 28;
-                downBtn.style.minWidth = 28;
-                downBtn.style.maxWidth = 28;
-                downBtn.style.height = 30;
-                downBtn.style.marginRight = 8;
-                downBtn.style.marginLeft = 0;
-                downBtn.style.fontSize = 12;
-                downBtn.style.paddingLeft = 0;
-                downBtn.style.paddingRight = 0;
-                downBtn.style.paddingTop = 0;
-                downBtn.style.paddingBottom = 0;
-                downBtn.style.flexGrow = 0;
-                downBtn.style.flexShrink = 0;
-                row.Add(downBtn);
-            }
-            
-            // Remove button
-            var removeBtn = new UITK.Button(() =>
-            {
-                if (index < _presetsConfig.sizePresets.Count)
-                {
-                    _presetsConfig.sizePresets.RemoveAt(index);
+                    var tmp = _presetsConfig.sizePresets[a];
+                    _presetsConfig.sizePresets[a] = _presetsConfig.sizePresets[b];
+                    _presetsConfig.sizePresets[b] = tmp;
                     SavePresetsConfig(_presetsConfig);
-                    RefreshSizePresetRows();
-                }
-            });
-            removeBtn.text = "REMOVE";
-            removeBtn.style.width = 80;
-            removeBtn.style.height = 30;
-            removeBtn.style.marginRight = 8;
-            styleButton(removeBtn);
-            row.Add(removeBtn);
-            
-            // Apply button
+                    RefreshUI();
+                });
+
+                var removeBtn = new UITK.Button(() =>
+                {
+                    if (index >= _presetsConfig.sizePresets.Count) return;
+
+                    // selectedSizePreset names the applied preset, and the ACTIVE pill is driven
+                    // off that name. Deleting the applied preset without clearing it leaves a dead
+                    // name behind, so a later preset saved under the same name would wear the pill
+                    // while the scorebug is still drawing the old layout.
+                    string gone = _presetsConfig.sizePresets[index].presetName;
+                    _presetsConfig.sizePresets.RemoveAt(index);
+
+                    // Only when no preset of that name is left. Duplicate names are easy to make -
+                    // saving the current layout twice both times seeds "New Size Preset", and a
+                    // workshop pack can ship one matching the applied name - and clearing on a
+                    // name match alone would strip the ACTIVE pill off a preset that is still live.
+                    if (!string.IsNullOrEmpty(gone) && _config.selectedSizePreset == gone
+                        && !_presetsConfig.sizePresets.Any(p => p.presetName == gone))
+                    {
+                        _config.selectedSizePreset = "";
+                        SaveScoreboardConfig(_config);
+                    }
+
+                    SavePresetsConfig(_presetsConfig);
+                    RefreshUI();
+                }) { text = "Remove" };
+                ScorebugTheme.StyleCompactButton(removeBtn);
+                ScorebugTheme.AddDangerHover(removeBtn, ScorebugTheme.ButtonBg);
+                row.Add(removeBtn);
+            }
+
             var applyBtn = new UITK.Button(() =>
             {
-                if (index < _presetsConfig.sizePresets.Count)
-                {
-                    _config.ApplySizePreset(_presetsConfig.sizePresets[index]);
-                    SaveScoreboardConfig(_config);
-                    
-                    // Refresh scoreboard with new size settings
-                    if (_scoreboardReference != null)
-                    {
-                        var customScoreboard = _scoreboardReference as CustomBroadcastScoreboard;
-                        if (customScoreboard != null && _config.enableCustomScoreboard)
-                        {
-                            customScoreboard.RefreshScoreboardUI();
-                        }
-                    }
-                    
-                    // Refresh the UI panel to show new config values
-                    RefreshUI();
-                    
-                    Debug.Log($"[Scoreboard] Applied size preset: {_presetsConfig.sizePresets[index].presetName}");
-                }
-            });
-            applyBtn.text = "APPLY";
-            applyBtn.style.width = 80;
-            applyBtn.style.height = 30;
-            styleButton(applyBtn);
+                FlushDebounced();
+                _config.ApplySizePreset(preset);
+                SaveScoreboardConfig(_config);
+                if (_scoreboardReference != null && _config.enableCustomScoreboard)
+                    _scoreboardReference.RefreshScoreboardUI();
+                Debug.Log("[Scoreboard] Applied size preset: " + preset.presetName);
+                RefreshUI();
+            }) { text = "Apply" };
+            ScorebugTheme.StyleCompactButton(applyBtn);
+            ScorebugTheme.AddButtonFlash(applyBtn);
             row.Add(applyBtn);
-            
-            model.nameField = nameField;
-            model.row = row;
-            _sizePresetRows.Add(model);
-            container.Add(row);
+
+            return row;
+        }
+
+        private void AddSizePresetRow(string defaultName)
+        {
+            FlushDebounced();
+            if (_presetsConfig == null) _presetsConfig = LoadPresetsConfig();
+
+            InsertOwnPreset(_presetsConfig.sizePresets, _config.CreateSizePresetFromCurrent(defaultName), p => p.packName);
+            SavePresetsConfig(_presetsConfig);
+            RefreshUI();
+        }
+
+        // ========== SHARED PIECES ==========
+
+        /// <summary>
+        /// Adds one of the user's own presets at the end of the user's own block, BEFORE any
+        /// workshop-pack presets the scanner appended. Plain Add would drop it after the pack
+        /// presets, where it still renders under "Built-in" but its neighbours in the flat list
+        /// belong to another pack.
+        /// </summary>
+        private static void InsertOwnPreset<T>(List<T> list, T item, Func<T, string> packOf)
+        {
+            int insertAt = list.Count;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (!IsBuiltIn(packOf(list[i]))) { insertAt = i; break; }
+            }
+            list.Insert(insertAt, item);
+        }
+
+        // Indices grouped by pack, built-in first then packs alphabetically, order preserved
+        // within a group.
+        private static List<KeyValuePair<string, List<int>>> GroupByPack(List<string> packNames)
+        {
+            var map = new Dictionary<string, List<int>>();
+            for (int i = 0; i < packNames.Count; i++)
+            {
+                string key = IsBuiltIn(packNames[i]) ? BuiltInPackName : packNames[i];
+                List<int> list;
+                if (!map.TryGetValue(key, out list))
+                {
+                    list = new List<int>();
+                    map[key] = list;
+                }
+                list.Add(i);
+            }
+            return map
+                .OrderBy(kvp => kvp.Key == BuiltInPackName ? 0 : 1)
+                .ThenBy(kvp => kvp.Key, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        // The colour chip on a team preset row: team colour with a bar of the text colour.
+        private static UITK.VisualElement MakePresetSwatch(string teamHex, string textHex)
+        {
+            var plate = new UITK.VisualElement();
+            plate.style.width = 40;
+            plate.style.height = 28;
+            plate.style.flexShrink = 0;
+            plate.style.marginRight = ScorebugTheme.GAP;
+            plate.style.backgroundColor = ParseHexOrWhite(teamHex);
+            plate.style.alignItems = UITK.Align.Center;
+            plate.style.justifyContent = UITK.Justify.Center;
+            ScorebugTheme.SetUniformRadius(plate, 4f);
+            ScorebugTheme.SetUniformBorder(plate, 1f, ScorebugTheme.PanelBorder);
+
+            var bar = new UITK.VisualElement();
+            bar.style.width = 18;
+            bar.style.height = 4;
+            bar.style.backgroundColor = ParseHexOrWhite(textHex);
+            ScorebugTheme.SetUniformRadius(bar, 2f);
+            plate.Add(bar);
+            return plate;
+        }
+
+        /// <summary>
+        /// Up/down steppers, drawn with border chevrons rather than the triangle glyphs the game's
+        /// font may not carry.
+        ///
+        /// <paramref name="siblings"/> is the flat-list indices of the rows DISPLAYED in this
+        /// group, in display order. A move steps to the adjacent entry in that list, so a preset
+        /// can only ever swap with another preset from its own group, and the arrow is omitted at
+        /// the group's ends. Using index +/- 1 here would reach into whatever happened to sit next
+        /// in the flat list, which for the last of the user's own presets is a workshop pack's.
+        /// </summary>
+        private static void AddReorderButtons(UITK.VisualElement row, int index, List<int> siblings, Action<int, int> swap)
+        {
+            int pos = siblings != null ? siblings.IndexOf(index) : -1;
+            if (pos < 0) return;
+
+            if (pos > 0)
+            {
+                int target = siblings[pos - 1];
+                var up = new UITK.Button(() => swap(index, target));
+                ScorebugTheme.StyleStepButton(up);
+                var caret = ScorebugTheme.MakeCaret(ScorebugTheme.TextPrimary, 6f);
+                ScorebugTheme.SetCaretDirection(caret, false);
+                caret.style.marginTop = 3;
+                up.Add(caret);
+                ScorebugTheme.AddButtonFlash(up);
+                row.Add(up);
+            }
+            if (pos < siblings.Count - 1)
+            {
+                int target = siblings[pos + 1];
+                var down = new UITK.Button(() => swap(index, target));
+                ScorebugTheme.StyleStepButton(down);
+                var caret = ScorebugTheme.MakeCaret(ScorebugTheme.TextPrimary, 6f);
+                caret.style.marginTop = -3;
+                down.Add(caret);
+                ScorebugTheme.AddButtonFlash(down);
+                row.Add(down);
+            }
+        }
+
+        /// <summary>
+        /// A collapsible group for one workshop pack: a header row with the pack name, a preset
+        /// count pill and a SHOW/HIDE button, then the body the rows go into. Starts collapsed.
+        ///
+        /// The header and body share a wrapper tagged "cfg-group-wrap" so the search filter can
+        /// hide the heading along with its rows; the body is tagged "cfg-group" so the filter can
+        /// force it open while a query is active.
+        /// </summary>
+        private UITK.VisualElement MakePackGroup(UITK.VisualElement parent, string packName, int count)
+        {
+            var wrap = new UITK.VisualElement();
+            wrap.style.flexDirection = UITK.FlexDirection.Column;
+            wrap.AddToClassList("cfg-group-wrap");
+
+            var header = ScorebugTheme.MakeRow(false);
+            header.style.backgroundColor = ScorebugTheme.SectionBg;
+            header.style.marginTop = 4;
+            ScorebugTheme.SetUniformBorder(header, 1f, ScorebugTheme.SectionBorder);
+            header.Add(ScorebugTheme.MakeRowText(packName, "Workshop pack"));
+            header.Add(ScorebugTheme.MakeStatePill(count + (count == 1 ? " PRESET" : " PRESETS"), true));
+
+            var body = new UITK.VisualElement();
+            body.style.display = UITK.DisplayStyle.None;
+            body.style.paddingLeft = 8;
+            body.AddToClassList("cfg-group");
+
+            var toggle = new UITK.Button { text = "Show" };
+            ScorebugTheme.StyleCompactButton(toggle);
+            toggle.style.minWidth = 76;
+            ScorebugTheme.AddButtonFlash(toggle);
+            body.userData = toggle;
+            toggle.clicked += () =>
+            {
+                bool open = body.style.display == UITK.DisplayStyle.None;
+                SetPackGroupExpanded(body, open);
+                // Remember the manual choice so clearing the search box restores it.
+                if (open) body.AddToClassList(PackGroupOpenClass);
+                else body.RemoveFromClassList(PackGroupOpenClass);
+            };
+            header.Add(toggle);
+
+            wrap.Add(header);
+            wrap.Add(body);
+            parent.Add(wrap);
+            return body;
+        }
+
+        /// <summary>
+        /// Opens or closes a pack group. Pass null to restore the user's own last choice, which is
+        /// what clearing the search box does.
+        /// </summary>
+        private static void SetPackGroupExpanded(UITK.VisualElement body, bool? expanded)
+        {
+            if (body == null) return;
+            bool open = expanded ?? body.ClassListContains(PackGroupOpenClass);
+            body.style.display = open ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
+            var toggle = body.userData as UITK.Button;
+            if (toggle != null) toggle.text = open ? "HIDE" : "SHOW";
         }
     }
 }
