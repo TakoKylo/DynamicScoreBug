@@ -9,7 +9,7 @@ A custom broadcast-style scoreboard mod for [Puck](https://store.steampowered.co
 - **Popups** — shot speed (per team), save % (per team or both), lineup, scoring summary, period summary, end-of-game summary with player stats.
 - **Shootout support** — separate scoreboard mode with shooter order, hits/misses tracking, win banner.
 - **Three stars** — listens for native and oomtm450_stats announcements.
-- **Settings UI** — in-game config panel, opened from the **SCOREBUG** button in the pause or main menu. General, Presets, Advanced and Tests tabs with a search box; live hot-reload of colors/logos. Built on the shared Ponce mod design system, so it looks like Competitive Adjustments, MaxPractice and OWP (gold accent).
+- **Settings UI** — in-game config panel, opened from the **SCOREBUG** button in the pause or main menu. General, Presets, Advanced and Tests tabs with a search box; live hot-reload of colors/logos. Built from the game's own UI (window, tabs, settings rows, buttons, tables and tooltips), the same way PlayerQoL builds its panel, so it looks like the game's MATCH HISTORY and SETTINGS windows.
 - **Preset system** — share JSON preset packs of team configs; export/import via the UI.
 - **TRL sync** — when ToasterReskinLoader is installed, the scorebug can push its team colors, team names and minimap player-number colors through to TRL (sticks, helmets, jerseys, minimap icons, announcements). **Both switches default to off**, and upgrading from an older build switches them off once — they used to default on, which was never a deliberate choice, so the sync is always something you opt into. They are a one-way push: while one is on the scorebug overwrites those values inside TRL, and switching it off stops pushing rather than restoring what TRL had before. Use TRL's own menu to set those back. See [`src/Integration/README.md`](src/Integration/README.md) for why there is no restore.
 - **External Stats mod integration** — when `oomtm450_stats` is installed, the advanced summary panel surfaces hits, passes, takeaways, plus/minus, time on ice, save details. Without it, shots on goal, saves and save % come from the game's own player stats.
@@ -100,8 +100,8 @@ src/
                                   popups, summaries, shootout, stats integration)
   ScoreboardConfig.cs           — config schema and path resolution
   ScoreboardUIManager*.cs       — in-game settings UI (tabs, controls, presets, search, export)
-  ScorebugTheme.cs              — the shared Ponce design system (palette + widget factories), ported from
-                                  CompetitiveAdjustments' DashFall.Theme.cs with a gold accent
+  GameUI.cs                     — the game's own UI controls (Window, TabView, settings rows, UniversalButton,
+                                  Table, InfoTip) for the config panel, ported from PlayerQoL's UI.GameKit.cs
   ScorebugMenuButton.cs         — the SCOREBUG button in the main and pause menus
   ScorebugInputView.cs          — registers the config panel with the game's UI so it gets the cursor and Esc
   GameAccess.cs                 — the one place the mod looks up the game's managers, players and state

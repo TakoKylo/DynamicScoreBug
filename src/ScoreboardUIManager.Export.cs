@@ -1,4 +1,4 @@
-// ScoreboardUIManager.Export.cs - exporting presets as a workshop pack, and the dialog for it.
+// ScoreboardUIManager.Export.cs - exporting presets as a workshop pack, and the window for it.
 
 using System;
 using System.Collections.Generic;
@@ -6,20 +6,23 @@ using System.IO;
 using UnityEngine;
 using UnityEngine.UIElements;
 using UITK = UnityEngine.UIElements;
+using PUI = global::UI;
 
 namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager
     {
-        private UITK.VisualElement _exportDialog;
+        // The EXPORT PRESET PACK window sits in a slot beside the panel's window, where MATCH
+        // HISTORY shows a match's details and PlayerQoL shows a player's.
+        private UITK.VisualElement _exportSlot;
 
-        private bool IsExportDialogOpen => _exportDialog != null;
+        private bool IsExportDialogOpen => _exportSlot != null;
 
         private void CloseExportDialog()
         {
-            if (_exportDialog == null) return;
-            _exportDialog.RemoveFromHierarchy();
-            _exportDialog = null;
+            if (_exportSlot == null) return;
+            _exportSlot.RemoveFromHierarchy();
+            _exportSlot = null;
         }
 
         /// <summary>
@@ -172,83 +175,76 @@ For more details look up how to upload mods to the steam workshop!
             }
         }
 
-        // ========== DIALOG ==========
+        // ========== WINDOW ==========
 
         private void ShowExportPackDialog()
         {
             try
             {
-                var root = GetUIRoot();
-                if (root == null) return;
+                if (_layer == null) return;
                 CloseExportDialog();
-                ScorebugTheme.CloseAllPickers();
+                GameUI.CloseOpenDropdowns(_layer);
 
-                var overlay = ScorebugTheme.MakeModalBackdrop("Scorebug_ExportDialog");
-                var card = ScorebugTheme.MakeModalCard(640f);
-                overlay.Add(card);
+                var slot = new UITK.VisualElement { name = "Scorebug_ExportSlot", pickingMode = UITK.PickingMode.Ignore };
+                slot.style.position = UITK.Position.Absolute;
+                slot.style.left = WindowLeft + WindowWidth + 8f;
+                slot.style.top = new UITK.Length(50, UITK.LengthUnit.Percent);
+                slot.style.translate = new UITK.Translate(new UITK.Length(0), new UITK.Length(-50, UITK.LengthUnit.Percent), 0f);
+                slot.style.width = WindowWidth;
+                slot.style.height = WindowHeight;
 
-                card.Add(ScorebugTheme.MakeSectionHeader("Export preset pack",
-                    "Picks presets and the logos they use, writes them to config/ModHub/Scoreboard/PresetPacks, and opens the folder."));
+                var window = new PUI.Window { name = "Scorebug_Export" };
+                window.Title = "EXPORT PRESET PACK";
+                window.Closable = true;
+                window.CloseClicked += CloseExportDialog;
+                window.style.width = new UITK.Length(100, UITK.LengthUnit.Percent);
+                window.style.height = new UITK.Length(100, UITK.LengthUnit.Percent);
+                slot.Add(window);
 
-                // Pack name
-                var nameRow = ScorebugTheme.MakeRow(false);
-                nameRow.Add(ScorebugTheme.MakeRowText("PACK NAME", "Folder and workshop title. Spaces become underscores."));
-                var packNameField = new UITK.TextField { value = "My Preset Pack" };
-                ScorebugTheme.StyleTextField(packNameField);
-                packNameField.style.width = 260;
-                packNameField.style.height = 32;
-                packNameField.style.flexShrink = 0;
-                nameRow.Add(packNameField);
-                card.Add(nameRow);
+                var content = new UITK.VisualElement { name = "Content" };
+                content.style.flexDirection = UITK.FlexDirection.Column;
+                content.style.flexShrink = 1;
+                content.style.minHeight = 0;
+                window.Add(content);
+
+                var scroll = new UITK.ScrollView(UITK.ScrollViewMode.Vertical)
+                {
+                    verticalScrollerVisibility = UITK.ScrollerVisibility.Auto,
+                    horizontalScrollerVisibility = UITK.ScrollerVisibility.Hidden
+                };
+                scroll.style.flexGrow = 1;
+                scroll.style.minHeight = 0;
+                content.Add(scroll);
+
+                var intro = GameUI.Note("Writes the presets you tick, and the logos they use, to config/ModHub/Scoreboard/PresetPacks/<pack name>, then opens that folder. Upload the pack folder to the Steam Workshop. Workshop packs' own presets are never re-exported.");
+                intro.style.marginTop = 0;
+                scroll.Add(intro);
+
+                UITK.TextField packNameField;
+                var nameRow = GameUI.TextFieldInput("PACK NAME", "My Preset Pack", null, out packNameField, null, false);
+                GameUI.AddInfoTip(nameRow, "Folder and workshop title. Spaces become underscores.");
+                nameRow.style.marginBottom = 16;
+                scroll.Add(nameRow);
 
                 var selectedTeam = new List<int>();
                 var selectedSize = new List<int>();
 
-                var teamPage = BuildExportPage(card, "Step 1 of 2: team presets", _presetsConfig.teamPresets.Count,
+                scroll.Add(BuildExportList("TEAM PRESETS", _presetsConfig.teamPresets.Count,
                     i => IsBuiltIn(_presetsConfig.teamPresets[i].packName),
                     i => _presetsConfig.teamPresets[i].presetName + "  (" + (_presetsConfig.teamPresets[i].teamName ?? "").Trim() + ")",
-                    selectedTeam);
-                var sizePage = BuildExportPage(card, "Step 2 of 2: size presets", _presetsConfig.sizePresets.Count,
+                    selectedTeam));
+                scroll.Add(BuildExportList("SIZE PRESETS", _presetsConfig.sizePresets.Count,
                     i => IsBuiltIn(_presetsConfig.sizePresets[i].packName),
                     i => _presetsConfig.sizePresets[i].presetName,
-                    selectedSize);
-                sizePage.style.display = UITK.DisplayStyle.None;
+                    selectedSize));
 
-                // Footer, two states: CANCEL / NEXT on page one, BACK / EXPORT on page two.
-                var footer = ScorebugTheme.MakeFooter();
-                var page1Buttons = new UITK.VisualElement();
-                page1Buttons.style.flexDirection = UITK.FlexDirection.Row;
-                var page2Buttons = new UITK.VisualElement();
-                page2Buttons.style.flexDirection = UITK.FlexDirection.Row;
-                page2Buttons.style.display = UITK.DisplayStyle.None;
-
-                var cancelBtn = new UITK.Button(CloseExportDialog) { text = "Cancel" };
-                ScorebugTheme.StyleSecondaryButton(cancelBtn);
-                ScorebugTheme.AddButtonFlash(cancelBtn);
-                page1Buttons.Add(cancelBtn);
-
-                var nextBtn = new UITK.Button(() =>
-                {
-                    teamPage.style.display = UITK.DisplayStyle.None;
-                    sizePage.style.display = UITK.DisplayStyle.Flex;
-                    page1Buttons.style.display = UITK.DisplayStyle.None;
-                    page2Buttons.style.display = UITK.DisplayStyle.Flex;
-                }) { text = "Next" };
-                ScorebugTheme.StylePrimaryButton(nextBtn);
-                page1Buttons.Add(nextBtn);
-
-                var backBtn = new UITK.Button(() =>
-                {
-                    sizePage.style.display = UITK.DisplayStyle.None;
-                    teamPage.style.display = UITK.DisplayStyle.Flex;
-                    page2Buttons.style.display = UITK.DisplayStyle.None;
-                    page1Buttons.style.display = UITK.DisplayStyle.Flex;
-                }) { text = "Back" };
-                ScorebugTheme.StyleSecondaryButton(backBtn);
-                ScorebugTheme.AddButtonFlash(backBtn);
-                page2Buttons.Add(backBtn);
-
-                var exportBtn = new UITK.Button(() =>
+                // Footer: CANCEL / EXPORT PACK on the right, like the panel's CLOSE.
+                var footer = new PUI.ChildClassifier { name = "Footer" };
+                var spacer = new UITK.VisualElement { pickingMode = UITK.PickingMode.Ignore };
+                spacer.style.flexGrow = 1;
+                footer.Add(spacer);
+                footer.Add(GameUI.Button("CANCEL", CloseExportDialog));
+                footer.Add(GameUI.Button("EXPORT PACK", () =>
                 {
                     if (selectedTeam.Count == 0 && selectedSize.Count == 0)
                     {
@@ -260,97 +256,60 @@ For more details look up how to upload mods to the steam workshop!
                     if (string.IsNullOrWhiteSpace(packName)) packName = "My Preset Pack";
                     ExportPresetPack(selectedTeam, selectedSize, packName.Trim());
                     CloseExportDialog();
-                }) { text = "Export pack" };
-                ScorebugTheme.StylePrimaryButton(exportBtn);
-                page2Buttons.Add(exportBtn);
+                }, primary: true));
+                window.Add(footer);
 
-                footer.Add(page1Buttons);
-                footer.Add(page2Buttons);
-                card.Add(footer);
-
-                // Clicking the wash outside the card dismisses; the card swallows its own clicks.
-                overlay.RegisterCallback<UITK.PointerUpEvent>(e =>
-                {
-                    if (e.target == overlay) CloseExportDialog();
-                });
-
-                root.Add(overlay);
-                overlay.BringToFront();
-                _exportDialog = overlay;
+                _layer.Add(slot);
+                _exportSlot = slot;
             }
             catch (Exception e)
             {
-                Debug.LogError("[Scoreboard] Failed to show export dialog: " + e);
+                Debug.LogError("[Scoreboard] Failed to show export window: " + e);
             }
         }
 
-        // One page of the export dialog: a heading, a scrolling list of checkbox rows for the
-        // user's own presets (pack presets are never re-exported), and select all/none.
-        private UITK.VisualElement BuildExportPage(UITK.VisualElement card, string heading, int count,
+        // One list in the export window: a heading, the game's checkbox row for each of the
+        // user's own presets (pack presets are never re-exported), and SELECT ALL / NONE.
+        private UITK.VisualElement BuildExportList(string heading, int count,
             Func<int, bool> isOwn, Func<int, string> labelOf, List<int> selected)
         {
-            var page = new UITK.VisualElement();
-            page.style.flexDirection = UITK.FlexDirection.Column;
-            page.style.flexShrink = 1;
-            page.style.minHeight = 0;
+            var wrap = new UITK.VisualElement();
+            wrap.style.marginBottom = 16;
+            wrap.Add(GameUI.Heading(heading));
 
-            var head = ScorebugTheme.MakeLabel(heading.ToUpperInvariant(), 12, ScorebugTheme.TextMuted);
-            head.style.unityFontStyleAndWeight = FontStyle.Bold;
-            head.style.letterSpacing = 2;
-            head.style.marginBottom = 8;
-            page.Add(head);
-
-            var list = new UITK.ScrollView();
-            ScorebugTheme.StyleScrollView(list);
-            list.style.maxHeight = 320;
-            list.style.marginBottom = 8;
+            var section = GameUI.SettingsSection();
+            wrap.Add(section);
 
             var toggles = new List<UITK.Toggle>();
-            int own = 0;
             for (int i = 0; i < count; i++)
             {
                 if (!isOwn(i)) continue;
-                own++;
                 int index = i;
 
-                var row = ScorebugTheme.MakeRow();
-                row.style.marginBottom = 6;
-                var toggle = new UITK.Toggle { value = false };
-                ScorebugTheme.StyleToggle(toggle);
-                toggle.style.marginLeft = 0;
-                toggle.style.marginRight = 10;
-                toggle.RegisterValueChangedCallback(evt =>
+                UITK.Toggle toggle;
+                section.Add(GameUI.ToggleInput(labelOf(i), false, on =>
                 {
-                    if (evt.newValue && !selected.Contains(index)) selected.Add(index);
-                    else if (!evt.newValue) selected.Remove(index);
-                });
+                    if (on && !selected.Contains(index)) selected.Add(index);
+                    else if (!on) selected.Remove(index);
+                }, out toggle));
                 toggles.Add(toggle);
-                row.Add(toggle);
-                row.Add(ScorebugTheme.MakeRowText(labelOf(i), null));
-                list.Add(row);
             }
-            if (own == 0)
-                list.Add(ScorebugTheme.MakeNote("Nothing of your own to export here.", ScorebugTheme.TextDim));
-            page.Add(list);
 
-            var actions = new UITK.VisualElement();
-            actions.style.flexDirection = UITK.FlexDirection.Row;
-            actions.style.justifyContent = UITK.Justify.FlexEnd;
-            actions.style.marginBottom = 8;
+            if (toggles.Count == 0)
+            {
+                section.Add(GameUI.Note("Nothing of your own to export here."));
+            }
+            else
+            {
+                var actions = MakeActionsRow(null,
+                    GameUI.Button("SELECT ALL", () => { foreach (var t in toggles) t.value = true; }, small: true),
+                    GameUI.Button("SELECT NONE", () => { foreach (var t in toggles) t.value = false; }, small: true));
+                actions.style.marginTop = 8;
+                wrap.Add(actions);
+            }
 
-            var all = new UITK.Button(() => { foreach (var t in toggles) t.value = true; }) { text = "Select all" };
-            ScorebugTheme.StyleCompactButton(all);
-            ScorebugTheme.AddButtonFlash(all);
-            actions.Add(all);
-
-            var none = new UITK.Button(() => { foreach (var t in toggles) t.value = false; }) { text = "Select none" };
-            ScorebugTheme.StyleCompactButton(none);
-            ScorebugTheme.AddButtonFlash(none);
-            actions.Add(none);
-
-            page.Add(actions);
-            card.Add(page);
-            return page;
+            GameUI.SpaceRows(section);
+            return wrap;
         }
     }
 }

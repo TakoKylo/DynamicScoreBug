@@ -6,6 +6,7 @@
 // only has to put one button in each menu and keep it there across the game's UI reloads.
 
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -182,7 +183,6 @@ namespace CustomScoreboard.UI
             var refTextColor = reference.resolvedStyle.color;
             if (refTextColor.a > 0f) b.style.color = new UITK.StyleColor(refTextColor);
 
-            ScorebugTheme.ForceUIFont(b);
             AddMenuHover(b, reference);
             return b;
         }
@@ -235,6 +235,52 @@ namespace CustomScoreboard.UI
             });
         }
 
+        // ---- hiding the menu behind the config panel ----
+
+        private readonly List<UITK.VisualElement> _hiddenMenus = new List<UITK.VisualElement>();
+
+        /// <summary>
+        /// While the config panel is open its window sits where the main / pause menu's buttons
+        /// are, so the menu (SCOREBUG button included) is hidden, the same as PlayerQoL does. The
+        /// game re-shows menu buttons on every repaint by setting style.display, so this uses
+        /// style.visibility, which the game never sets, and clears it again on close.
+        /// </summary>
+        public void SetMenusHidden(bool hidden)
+        {
+            if (!hidden)
+            {
+                foreach (var menu in _hiddenMenus)
+                    if (menu != null) menu.style.visibility = UITK.StyleKeyword.Null;
+                _hiddenMenus.Clear();
+                return;
+            }
+
+            if (_mainMenu == null) _mainMenu = UnityEngine.Object.FindAnyObjectByType<UIMainMenu>();
+            if (_pauseMenu == null) _pauseMenu = UnityEngine.Object.FindAnyObjectByType<UIPauseMenu>();
+            HideMenu(_mainMenu, _fiMainSettings, "MainMenu");
+            HideMenu(_pauseMenu, _fiPauseSettings, "PauseMenu");
+        }
+
+        // The menu's container is the ancestor of its settings button named "MainMenu" /
+        // "PauseMenu"; fall back to the button's own stack if the layout ever changes.
+        private void HideMenu(UIView menu, FieldInfo settingsField, string containerName)
+        {
+            if (menu == null || settingsField == null || !menu.IsInitialized) return;
+            var button = settingsField.GetValue(menu) as UITK.VisualElement;
+            if (button == null) return;
+
+            UITK.VisualElement container = null;
+            for (var p = button.parent; p != null; p = p.parent)
+            {
+                if (p.name == containerName) { container = p; break; }
+            }
+            if (container == null) container = button.parent;
+            if (container == null || _hiddenMenus.Contains(container)) return;
+
+            container.style.visibility = UITK.Visibility.Hidden;
+            _hiddenMenus.Add(container);
+        }
+
         private void OnClicked()
         {
             try
@@ -257,6 +303,7 @@ namespace CustomScoreboard.UI
         {
             try
             {
+                SetMenusHidden(false);
                 if (_mainMenuButton != null) _mainMenuButton.RemoveFromHierarchy();
                 if (_pauseMenuButton != null) _pauseMenuButton.RemoveFromHierarchy();
             }

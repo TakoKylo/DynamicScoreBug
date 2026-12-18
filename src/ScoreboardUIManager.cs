@@ -1,6 +1,10 @@
-// ScoreboardUIManager.cs - the config panel shell: open/close, cursor and input ownership,
-// header, tabs, footer. The tab contents live in the *Tab.cs partials, the row builders in
-// Controls.cs and the search filter in Search.cs.
+// ScoreboardUIManager.cs - the config panel shell: open/close, cursor and input ownership, the
+// window, its tabs and its footer. The tab contents live in the *Tab.cs partials, the row
+// builders in Controls.cs and the search filter in Search.cs.
+//
+// The panel is made of the game's own UI (see GameUI.cs), the same way PlayerQoL builds its
+// panel: a game Window placed where MATCH HISTORY sits, Unity's TabView like the game's SETTINGS
+// window, and the SETTINGS rows' markup. The game's theme styles all of it.
 //
 // The panel is opened from the SCOREBUG menu button (ScorebugMenuButton). While it is up it needs
 // the cursor and it needs the skater to stop eating keystrokes. The game derives both from its
@@ -10,31 +14,49 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Reflection;
 using UnityEngine;
 using UnityEngine.UIElements;
 using UITK = UnityEngine.UIElements;
+using PUI = global::UI;
 
 namespace CustomScoreboard.UI
 {
     public partial class ScoreboardUIManager : MonoBehaviour
     {
+        // Placed like MATCH HISTORY's window, which the game's theme gives "#MatchHistoryView
+        // #MatchHistory": position absolute, left 16px, top 50%, translate 0 -50%, 640 x 896.
+        // Wider than its 640 so the settings' names fit beside their controls: 768 is the width of
+        // the game's MATCH HISTORY details window.
+        private const float WindowLeft = 16f;
+        private const float WindowWidth = 768f;
+        private const float WindowHeight = 896f;
+
         // ---- model ----
         private CustomBroadcastScoreboard _scoreboardReference;
         private ScoreboardConfig _config;
         private PresetsConfig _presetsConfig;
 
         // ---- panel elements ----
+        // _backdrop is a transparent full-screen catcher: a click on it closes the panel.
+        // _layer is the full-screen layer the windows sit in, like one of the game's views. It
+        // lets clicks through where there is no window, so they reach the backdrop.
         private UITK.VisualElement _backdrop;
-        private UITK.VisualElement _panel;
-        private UITK.ScrollView _scrollView;
+        private UITK.VisualElement _layer;
+        private PUI.Window _window;
+        private UITK.TabView _tabView;
+        private UITK.Tab _tabGeneral, _tabPresets, _tabAdvanced, _tabTests;
+        private bool _syncingTab;
         private UITK.VisualElement _generalContent, _presetsContent, _advancedContent, _testsContent;
-        private UITK.Button _tabGeneral, _tabPresets, _tabAdvanced, _tabTests;
         private UITK.TextField _searchField;
         private string _searchQuery = "";
         private UITK.Button _resetBtn;
         private bool _resetArmed;
         private IVisualElementScheduledItem _resetDisarmTimer;
+
+        // Set by a press that starts on the backdrop. Only a click that both starts and ends there
+        // closes the panel: a click that dismisses an open dropdown list lands its release on the
+        // backdrop too, and that one must not take the panel with it.
+        private bool _backdropPressed;
 
         private enum ScoreboardTab { General, Presets, Advanced, Tests }
         private ScoreboardTab _activeTab = ScoreboardTab.General;
@@ -49,6 +71,7 @@ namespace CustomScoreboard.UI
         // Only used when the input view could not be registered with the game (see Update).
         private bool _forcedCursor;
 
+        private ScorebugMenuButton _menuButton;
         private EventListener _gameEvents;
 
         // Pending debounced work, keyed so a slider drag collapses into one save/rebuild.
@@ -214,12 +237,12 @@ namespace CustomScoreboard.UI
             {
                 // Nothing parented to the game's UI root survives a UI reload. Rebuild when the
                 // panel is detached.
-                if (_panel == null || _panel.panel == null)
+                if (_layer == null || _layer.panel == null)
                 {
                     TearDownUI();
                     CreateUI();
                 }
-                if (_panel == null) return;
+                if (_layer == null) return;
 
                 // The cursor and the skater's input follow from _isUIVisible through the input
                 // view. Voice and chat keys are separate actions, so those are switched off here.
@@ -231,10 +254,17 @@ namespace CustomScoreboard.UI
                     // connect, a preset applied) is what the panel shows.
                     RebuildTabs();
 
+                    // The game may have added to its root since the panel was built.
+                    AttachToRoot(GetUIRoot());
+
+                    _backdropPressed = false;
                     _backdrop.style.display = UITK.DisplayStyle.Flex;
-                    _panel.style.display = UITK.DisplayStyle.Flex;
-                    _backdrop.BringToFront();
+                    _layer.style.display = UITK.DisplayStyle.Flex;
                     _isUIVisible = true;
+
+                    // The window sits where the main / pause menu's buttons are, so the menu is
+                    // hidden while it is open, the same as PlayerQoL does.
+                    SetGameMenusHidden(true);
                 }
                 catch
                 {
@@ -242,7 +272,8 @@ namespace CustomScoreboard.UI
                     // leave the player unable to type, with no panel on screen to close.
                     _isUIVisible = false;
                     if (_backdrop != null) _backdrop.style.display = UITK.DisplayStyle.None;
-                    if (_panel != null) _panel.style.display = UITK.DisplayStyle.None;
+                    if (_layer != null) _layer.style.display = UITK.DisplayStyle.None;
+                    SetGameMenusHidden(false);
                     EnableChatActions();
                     ReleaseForcedCursor();
                     throw;
@@ -256,33 +287,36 @@ namespace CustomScoreboard.UI
 
         private void HideUI()
         {
-            if (!_isUIVisible && (_backdrop == null || _backdrop.style.display == UITK.DisplayStyle.None)) return;
+            if (!_isUIVisible && (_layer == null || _layer.style.display == UITK.DisplayStyle.None)) return;
 
             CommitFocusedField();
-            ScorebugTheme.CloseAllPickers();
+            GameUI.CloseOpenDropdowns(_layer);
+            GameUI.HideInfoTips(_layer);
             CloseExportDialog();
             DisarmReset();
             FlushDebounced();
 
             if (_backdrop != null) _backdrop.style.display = UITK.DisplayStyle.None;
-            if (_panel != null) _panel.style.display = UITK.DisplayStyle.None;
+            if (_layer != null) _layer.style.display = UITK.DisplayStyle.None;
             _isUIVisible = false;
+            _backdropPressed = false;
 
+            SetGameMenusHidden(false);
             EnableChatActions();
             ReleaseForcedCursor();
         }
 
         /// <summary>
-        /// Esc unwinds one surface at a time, outermost first: a dialog, then an open dropdown
-        /// list, then the panel itself. Tearing the whole panel down because someone backed out
-        /// of a logo list would throw away their tab and scroll position, which is exactly what
-        /// they were trying not to lose. Returns true when the key was used.
+        /// Esc unwinds one surface at a time, outermost first: an open dropdown list, then the
+        /// export window, then the panel itself. Tearing the whole panel down because someone
+        /// backed out of a logo list would throw away their tab and scroll position, which is
+        /// exactly what they were trying not to lose. Returns true when the key was used.
         /// </summary>
         public bool HandleEscape()
         {
             if (!_isUIVisible) return false;
+            if (GameUI.CloseOpenDropdowns(_layer)) return true;
             if (IsExportDialogOpen) { CloseExportDialog(); return true; }
-            if (ScorebugTheme.AnyPickerOpen) { ScorebugTheme.CloseAllPickers(); return true; }
             HideUI();
             return true;
         }
@@ -297,12 +331,12 @@ namespace CustomScoreboard.UI
         {
             try
             {
-                if (_panel == null || _panel.panel == null) return;
-                var focusController = _panel.focusController;
+                if (_layer == null || _layer.panel == null) return;
+                var focusController = _layer.focusController;
                 if (focusController == null) return;
 
                 var focused = focusController.focusedElement as UITK.VisualElement;
-                if (focused != null && _panel.Contains(focused)) focused.Blur();
+                if (focused != null && _layer.Contains(focused)) focused.Blur();
             }
             catch (Exception e)
             {
@@ -312,19 +346,21 @@ namespace CustomScoreboard.UI
 
         private void TearDownUI()
         {
-            // Anything still queued was scheduled on _panel, and a scheduled item does not tick
+            // Anything still queued was scheduled on _layer, and a scheduled item does not tick
             // while its element is detached from a panel. A save frozen that way would be thrown
             // out by the Clear() below rather than written, so drain the queue first.
             FlushDebounced();
 
-            ScorebugTheme.CloseAllPickers();
+            GameUI.CloseOpenDropdowns(_layer);
             CloseExportDialog();
             if (_backdrop != null) _backdrop.RemoveFromHierarchy();
+            if (_layer != null) _layer.RemoveFromHierarchy();
             _backdrop = null;
-            _panel = null;
-            _scrollView = null;
-            _generalContent = _presetsContent = _advancedContent = _testsContent = null;
+            _layer = null;
+            _window = null;
+            _tabView = null;
             _tabGeneral = _tabPresets = _tabAdvanced = _tabTests = null;
+            _generalContent = _presetsContent = _advancedContent = _testsContent = null;
             _searchField = null;
             _resetBtn = null;
             _resetArmed = false;
@@ -339,7 +375,7 @@ namespace CustomScoreboard.UI
             // with it. The panel is off the screen but _isUIVisible is still true, so without
             // this the input view would keep the cursor free and the skater frozen for the rest
             // of the session, with no panel left on screen to close.
-            if (_panel == null || _panel.panel == null)
+            if (_layer == null || _layer.panel == null)
             {
                 HideUI();
                 return;
@@ -424,6 +460,19 @@ namespace CustomScoreboard.UI
             }
         }
 
+        private void SetGameMenusHidden(bool hidden)
+        {
+            try
+            {
+                if (_menuButton == null) _menuButton = GetComponent<ScorebugMenuButton>();
+                if (_menuButton != null) _menuButton.SetMenusHidden(hidden);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Scoreboard] Could not " + (hidden ? "hide" : "show") + " the game's menu: " + e.Message);
+            }
+        }
+
         // ========== DEBOUNCED SAVES ==========
 
         // Collapses a burst of changes (a slider drag, an HSV picker drag) into one save or one
@@ -431,14 +480,14 @@ namespace CustomScoreboard.UI
         private void Debounced(string key, Action action, long delayMs = 120)
         {
             if (action == null) return;
-            if (_panel == null) { action(); return; }
+            if (_layer == null) { action(); return; }
 
             PendingAction pending;
             if (_debounced.TryGetValue(key, out pending) && pending != null && pending.Item != null)
                 pending.Item.Pause();
 
             var entry = new PendingAction { Action = action };
-            entry.Item = _panel.schedule.Execute(() =>
+            entry.Item = _layer.schedule.Execute(() =>
             {
                 _debounced.Remove(key);
                 action();
@@ -524,99 +573,168 @@ namespace CustomScoreboard.UI
                     return;
                 }
 
-                _backdrop = ScorebugTheme.MakeBackdrop();
+                _backdrop = MakeFullScreen("Scorebug_Backdrop", UITK.PickingMode.Position);
+                _backdrop.RegisterCallback<UITK.PointerDownEvent>(_ => _backdropPressed = true);
                 _backdrop.RegisterCallback<UITK.PointerUpEvent>(_ =>
                 {
-                    // Click outside to close, except while previewing on the Tests tab. There the
-                    // backdrop is transparent and the scorebug is the thing being watched, so a
-                    // click aimed at the ice or at an animation must not throw the panel away
-                    // along with the tab and scroll position. The click is still swallowed either
-                    // way; Esc and the footer CLOSE remain the ways out.
-                    if (_activeTab != ScoreboardTab.Tests) HideUI();
+                    bool pressedHere = _backdropPressed;
+                    _backdropPressed = false;
+
+                    // Click outside to close, except on the Tests tab. There the scorebug is the
+                    // thing being watched, so a click aimed at the ice or at an animation must
+                    // not throw the panel away along with the tab and scroll position. The click
+                    // is still swallowed either way; Esc, the X and CLOSE remain the ways out.
+                    if (pressedHere && _activeTab != ScoreboardTab.Tests) HideUI();
                 });
 
-                // MakePanelRoot registers the inside-click StopPropagation itself, so a click on a
-                // row cannot reach the backdrop's close handler.
-                _panel = ScorebugTheme.MakePanelRoot();
+                _layer = MakeFullScreen("Scorebug_Panel", UITK.PickingMode.Ignore);
 
-                // "SCOREBUG" has no space, so the split is explicit and the accent half has no
-                // leading space: the two labels sit flush and read as one word.
-                _panel.Add(ScorebugTheme.MakeHeader("SCORE", "BUG",
-                    "Broadcast scoreboard" + ScorebugTheme.SubtitleSeparator + "SCOREBUG button in the pause menu"
-                    + ScorebugTheme.SubtitleSeparator + "Esc to close",
-                    MakeSearchAside()));
+                // The panel is a game Window (title bar and close X), the same control as the
+                // game's MATCH HISTORY window, and placed exactly like it.
+                _window = new PUI.Window { name = "Scorebug_Window" };
+                _window.Title = "SCOREBUG";
+                _window.Closable = true;
+                _window.CloseClicked += HideUI;
+                _window.style.position = UITK.Position.Absolute;
+                _window.style.left = WindowLeft;
+                _window.style.top = new UITK.Length(50, UITK.LengthUnit.Percent);
+                _window.style.translate = new UITK.Translate(new UITK.Length(0), new UITK.Length(-50, UITK.LengthUnit.Percent), 0f);
+                _window.style.width = WindowWidth;
+                _window.style.height = WindowHeight;
+                _layer.Add(_window);
 
-                var tabStrip = ScorebugTheme.MakeTabStrip();
-                _tabGeneral = ScorebugTheme.MakeTab("General", _activeTab == ScoreboardTab.General, () => SwitchToTab(ScoreboardTab.General));
-                _tabPresets = ScorebugTheme.MakeTab("Presets", _activeTab == ScoreboardTab.Presets, () => SwitchToTab(ScoreboardTab.Presets));
-                _tabAdvanced = ScorebugTheme.MakeTab("Advanced", _activeTab == ScoreboardTab.Advanced, () => SwitchToTab(ScoreboardTab.Advanced));
-                _tabTests = ScorebugTheme.MakeTab("Tests", _activeTab == ScoreboardTab.Tests, () => SwitchToTab(ScoreboardTab.Tests));
-                ScorebugTheme.AddTabHover(_tabGeneral, () => _activeTab == ScoreboardTab.General);
-                ScorebugTheme.AddTabHover(_tabPresets, () => _activeTab == ScoreboardTab.Presets);
-                ScorebugTheme.AddTabHover(_tabAdvanced, () => _activeTab == ScoreboardTab.Advanced);
-                ScorebugTheme.AddTabHover(_tabTests, () => _activeTab == ScoreboardTab.Tests);
-                // Every tab carries a right margin for spacing; the last one must not, or TESTS
-                // sits short of the right edge while GENERAL hugs the left.
-                _tabTests.style.marginRight = 0;
-                tabStrip.Add(_tabGeneral);
-                tabStrip.Add(_tabPresets);
-                tabStrip.Add(_tabAdvanced);
-                tabStrip.Add(_tabTests);
-                _panel.Add(tabStrip);
+                // Window body. The theme pads a window's #Content and lays out its #Footer, the
+                // same as in the game's own windows.
+                var body = new UITK.VisualElement { name = "Content" };
+                body.style.flexDirection = UITK.FlexDirection.Column;
+                body.style.flexShrink = 1;
+                body.style.minHeight = 0;
+                _window.Add(body);
 
-                _scrollView = new UITK.ScrollView();
-                ScorebugTheme.StyleScrollView(_scrollView);
-                _panel.Add(_scrollView);
+                body.Add(MakeSearchRow());
+
+                // Tabs: the game's SETTINGS window uses Unity's TabView, so this does too.
+                _tabView = new UITK.TabView();
+                _tabView.style.flexGrow = 1;
+                _tabView.style.flexShrink = 1;
+                _tabView.style.minHeight = 0;
+                // Leave contentViewport alone: in Unity 6 it is the strip holding the tab headers,
+                // and the theme keeps it at its natural height. Only the tab content grows.
+                _tabView.contentContainer.style.flexGrow = 1;
+                _tabView.contentContainer.style.minHeight = 0;
+                body.Add(_tabView);
 
                 _generalContent = new UITK.VisualElement();
                 _presetsContent = new UITK.VisualElement();
                 _advancedContent = new UITK.VisualElement();
                 _testsContent = new UITK.VisualElement();
-                _scrollView.Add(_generalContent);
-                _scrollView.Add(_presetsContent);
-                _scrollView.Add(_advancedContent);
-                _scrollView.Add(_testsContent);
+                _tabGeneral = AddPanelTab("GENERAL", _generalContent);
+                _tabPresets = AddPanelTab("PRESETS", _presetsContent);
+                _tabAdvanced = AddPanelTab("ADVANCED", _advancedContent);
+                _tabTests = AddPanelTab("TESTS", _testsContent);
+                _tabView.activeTabChanged += OnTabViewChanged;
 
-                // Footer: COFFEE alone on the left, then the closing actions on the right. Every
-                // footer button is neutral, including CLOSE; the two-click RESET is the only one
-                // that ever changes colour, and only while armed.
-                var footer = ScorebugTheme.MakeFooter();
+                // Four tabs share the window, so give the labels a little more room than the
+                // theme's 16px side padding leaves.
+                foreach (var tab in new[] { _tabGeneral, _tabPresets, _tabAdvanced, _tabTests })
+                {
+                    var header = tab.tabHeader;
+                    if (header == null) continue;
+                    header.style.paddingLeft = 4;
+                    header.style.paddingRight = 4;
+                }
 
-                var donate = new UITK.Button(() => Application.OpenURL("https://buymeacoffee.com/amikiir")) { text = "Coffee?" };
-                ScorebugTheme.StyleFooterButton(donate);
-                donate.style.marginLeft = 0;
-                ScorebugTheme.AddButtonFlash(donate);
-                footer.Add(donate);
-                footer.Add(ScorebugTheme.MakeSpacer());
+                // The window's footer: COFFEE? on the left, RESET / CLOSE on the right, as in
+                // PlayerQoL. RESET takes two clicks so a misaimed click next to CLOSE cannot wipe
+                // the config.
+                var footer = new PUI.ChildClassifier { name = "Footer" };
+                footer.Add(GameUI.Button("COFFEE?", () => Application.OpenURL("https://buymeacoffee.com/amikiir")));
 
-                var export = new UITK.Button(ShowExportPackDialog) { text = "Export pack" };
-                ScorebugTheme.StyleFooterButton(export);
-                ScorebugTheme.AddButtonFlash(export);
-                footer.Add(export);
+                var spacer = new UITK.VisualElement { pickingMode = UITK.PickingMode.Ignore };
+                spacer.style.flexGrow = 1;
+                footer.Add(spacer);
 
-                _resetBtn = new UITK.Button(OnResetClicked) { text = "Reset to defaults" };
-                ScorebugTheme.StyleFooterButton(_resetBtn);
-                _resetBtn.style.paddingLeft = 14;
-                _resetBtn.style.paddingRight = 14;
-                ScorebugTheme.SetArmedLook(_resetBtn, false);
+                _resetBtn = GameUI.Button("RESET TO DEFAULTS", OnResetClicked);
                 footer.Add(_resetBtn);
+                footer.Add(GameUI.Button("CLOSE", HideUI, primary: true));
+                _window.Add(footer);
 
-                var close = new UITK.Button(HideUI) { text = "Close" };
-                ScorebugTheme.StyleFooterButton(close);
-                ScorebugTheme.AddButtonFlash(close);
-                footer.Add(close);
-
-                _panel.Add(footer);
-
-                // Backdrop first so the panel paints on top of it; the panel is its child, so the
-                // two displays are flipped together.
-                root.Add(_backdrop);
-                _backdrop.Add(_panel);
+                AttachToRoot(root);
             }
             catch (Exception e)
             {
                 Debug.LogError("[Scoreboard] Failed to create UI: " + e);
             }
+        }
+
+        private static UITK.VisualElement MakeFullScreen(string name, UITK.PickingMode picking)
+        {
+            var element = new UITK.VisualElement { name = name, pickingMode = picking };
+            element.style.position = UITK.Position.Absolute;
+            element.style.left = 0;
+            element.style.top = 0;
+            element.style.right = 0;
+            element.style.bottom = 0;
+            element.style.display = UITK.DisplayStyle.None;
+            return element;
+        }
+
+        /// <summary>
+        /// Puts the backdrop and the window layer into the game's root: above the game's windows
+        /// and menus, below its tooltip, context menu and popups. The game's tooltip is what the
+        /// rows' "i" tips open, so a window painted over it would hide every description.
+        /// </summary>
+        private void AttachToRoot(UITK.VisualElement root)
+        {
+            if (root == null || _backdrop == null || _layer == null) return;
+
+            int target = GameUI.LayerIndex(root);
+            int at = _backdrop.hierarchy.parent == root ? root.hierarchy.IndexOf(_backdrop) : -1;
+            bool together = at >= 0 && _layer.hierarchy.parent == root && root.hierarchy.IndexOf(_layer) == at + 1;
+            if (together)
+            {
+                // Already directly under the overlays (target is the first overlay's index, which
+                // with ours in front of it is at + 2), or on top when there is no slot.
+                bool placed = target >= 0 ? target == at + 2 : at + 2 == root.hierarchy.childCount;
+                if (placed) return;
+            }
+
+            _backdrop.RemoveFromHierarchy();
+            _layer.RemoveFromHierarchy();
+            target = GameUI.LayerIndex(root);
+            if (target < 0)
+            {
+                root.hierarchy.Add(_backdrop);
+                root.hierarchy.Add(_layer);
+            }
+            else
+            {
+                root.hierarchy.Insert(target, _backdrop);
+                root.hierarchy.Insert(target + 1, _layer);
+            }
+        }
+
+        // One tab of the TabView. Each scrolls as a whole, like the game's SETTINGS tabs.
+        private UITK.Tab AddPanelTab(string label, UITK.VisualElement content)
+        {
+            var tab = new UITK.Tab(label);
+            tab.style.flexGrow = 1;
+            tab.style.minHeight = 0;
+            tab.contentContainer.style.flexGrow = 1;
+            tab.contentContainer.style.minHeight = 0;
+
+            var scroll = new UITK.ScrollView(UITK.ScrollViewMode.Vertical)
+            {
+                verticalScrollerVisibility = UITK.ScrollerVisibility.Auto,
+                horizontalScrollerVisibility = UITK.ScrollerVisibility.Hidden
+            };
+            scroll.style.flexGrow = 1;
+            scroll.style.minHeight = 0;
+            scroll.Add(content);
+            tab.Add(scroll);
+
+            _tabView.Add(tab);
+            return tab;
         }
 
         // Drops every tab's rows so they are rebuilt from the live config, then builds only the
@@ -628,8 +746,8 @@ namespace CustomScoreboard.UI
         // the result immediately.
         private void RebuildTabs()
         {
-            if (_panel == null) return;
-            ScorebugTheme.CloseAllPickers();
+            if (_layer == null) return;
+            GameUI.CloseOpenDropdowns(_layer);
 
             if (_generalContent != null) _generalContent.Clear();
             if (_presetsContent != null) _presetsContent.Clear();
@@ -644,61 +762,69 @@ namespace CustomScoreboard.UI
         // children and this cannot rebuild one twice.
         private void EnsureTabBuilt(ScoreboardTab tab)
         {
+            var container = ContainerFor(tab);
+            if (container == null || container.childCount > 0) return;
+
             switch (tab)
             {
-                case ScoreboardTab.General:
-                    if (_generalContent != null && _generalContent.childCount == 0) BuildGeneralTab(_generalContent);
-                    break;
-                case ScoreboardTab.Presets:
-                    if (_presetsContent != null && _presetsContent.childCount == 0) BuildPresetsTab(_presetsContent);
-                    break;
-                case ScoreboardTab.Advanced:
-                    if (_advancedContent != null && _advancedContent.childCount == 0) BuildAdvancedTab(_advancedContent);
-                    break;
-                case ScoreboardTab.Tests:
-                    if (_testsContent != null && _testsContent.childCount == 0) BuildTestsTab(_testsContent);
-                    break;
+                case ScoreboardTab.General: BuildGeneralTab(container); break;
+                case ScoreboardTab.Presets: BuildPresetsTab(container); break;
+                case ScoreboardTab.Advanced: BuildAdvancedTab(container); break;
+                case ScoreboardTab.Tests: BuildTestsTab(container); break;
+            }
+            GameUI.SpaceSectionRows(container);
+        }
+
+        private UITK.VisualElement ContainerFor(ScoreboardTab tab)
+        {
+            switch (tab)
+            {
+                case ScoreboardTab.General: return _generalContent;
+                case ScoreboardTab.Presets: return _presetsContent;
+                case ScoreboardTab.Advanced: return _advancedContent;
+                case ScoreboardTab.Tests: return _testsContent;
+                default: return null;
+            }
+        }
+
+        private UITK.Tab TabFor(ScoreboardTab tab)
+        {
+            switch (tab)
+            {
+                case ScoreboardTab.General: return _tabGeneral;
+                case ScoreboardTab.Presets: return _tabPresets;
+                case ScoreboardTab.Advanced: return _tabAdvanced;
+                case ScoreboardTab.Tests: return _tabTests;
+                default: return null;
             }
         }
 
         private void SwitchToTab(ScoreboardTab tab)
         {
-            DisarmReset();                     // leaving the tab cancels a pending reset confirm
-            ScorebugTheme.CloseAllPickers();   // the rows a list was anchored to may be hidden
+            DisarmReset();                        // leaving the tab cancels a pending reset confirm
+            GameUI.CloseOpenDropdowns(_layer);    // the row a list was opened from may be hidden
             _activeTab = tab;
-            UpdateTabStyles();
             EnsureTabBuilt(tab);
 
-            if (_generalContent != null) _generalContent.style.display = tab == ScoreboardTab.General ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
-            if (_presetsContent != null) _presetsContent.style.display = tab == ScoreboardTab.Presets ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
-            if (_advancedContent != null) _advancedContent.style.display = tab == ScoreboardTab.Advanced ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
-            if (_testsContent != null) _testsContent.style.display = tab == ScoreboardTab.Tests ? UITK.DisplayStyle.Flex : UITK.DisplayStyle.None;
-
-            // The scorebug sits above the panel and stays on screen, and the Tests tab exists to
-            // watch it fire. The design system's 55% backdrop would have a broadcaster judging
-            // goal animations and team colours through a black wash, so it is cleared there.
-            //
-            // Picking has to go with the colour. The wash was the only thing saying the screen was
-            // modal, so a transparent backdrop that still hit-tests is an invisible full-screen
-            // click-catcher: clicking the ice to watch the animation you just fired would close
-            // the panel. UITK still routes clicks to descendants of an Ignore element, so the
-            // panel and its tiles keep working, leaving Esc and CLOSE as the ways out.
-            // Only the colour moves. Picking deliberately stays on: the backdrop must keep
-            // swallowing clicks, or the game's own pause and main menu buttons would be live
-            // behind a transparent panel backdrop. The accidental-close problem is solved in the
-            // backdrop's click handler instead, which does not close while this tab is up.
-            if (_backdrop != null)
-                _backdrop.style.backgroundColor = tab == ScoreboardTab.Tests ? Color.clear : ScorebugTheme.Backdrop;
+            var t = TabFor(tab);
+            if (_tabView != null && t != null && _tabView.activeTab != t)
+            {
+                _syncingTab = true;
+                try { _tabView.activeTab = t; }
+                finally { _syncingTab = false; }
+            }
 
             ApplySearchFilter();
         }
 
-        private void UpdateTabStyles()
+        // A tab header clicked in the TabView.
+        private void OnTabViewChanged(UITK.Tab previous, UITK.Tab next)
         {
-            ScorebugTheme.SetTabVisual(_tabGeneral, _activeTab == ScoreboardTab.General);
-            ScorebugTheme.SetTabVisual(_tabPresets, _activeTab == ScoreboardTab.Presets);
-            ScorebugTheme.SetTabVisual(_tabAdvanced, _activeTab == ScoreboardTab.Advanced);
-            ScorebugTheme.SetTabVisual(_tabTests, _activeTab == ScoreboardTab.Tests);
+            if (_syncingTab) return;
+            if (next == _tabGeneral) SwitchToTab(ScoreboardTab.General);
+            else if (next == _tabPresets) SwitchToTab(ScoreboardTab.Presets);
+            else if (next == _tabAdvanced) SwitchToTab(ScoreboardTab.Advanced);
+            else if (next == _tabTests) SwitchToTab(ScoreboardTab.Tests);
         }
 
         // ========== RESET ==========
@@ -710,8 +836,8 @@ namespace CustomScoreboard.UI
             if (!_resetArmed)
             {
                 _resetArmed = true;
-                _resetBtn.text = "CONFIRM RESET";
-                ScorebugTheme.SetArmedLook(_resetBtn, true);
+                GameUI.SetText(_resetBtn, "CONFIRM RESET");
+                GameUI.SetPrimary(_resetBtn, true);
                 if (_resetDisarmTimer != null) _resetDisarmTimer.Pause();
                 _resetDisarmTimer = _resetBtn.schedule.Execute(DisarmReset).StartingIn(4000);
                 return;
@@ -727,8 +853,8 @@ namespace CustomScoreboard.UI
             if (_resetDisarmTimer != null) { _resetDisarmTimer.Pause(); _resetDisarmTimer = null; }
             if (_resetBtn != null)
             {
-                _resetBtn.text = "RESET TO DEFAULTS";
-                ScorebugTheme.SetArmedLook(_resetBtn, false);
+                GameUI.SetText(_resetBtn, "RESET TO DEFAULTS");
+                GameUI.SetPrimary(_resetBtn, false);
             }
         }
 
@@ -777,6 +903,7 @@ namespace CustomScoreboard.UI
                 UnhookEvents();
                 EnableChatActions();
                 _isUIVisible = false;
+                SetGameMenusHidden(false);
                 ReleaseForcedCursor();
                 TearDownUI();
                 if (_inputView != null) Destroy(_inputView);
