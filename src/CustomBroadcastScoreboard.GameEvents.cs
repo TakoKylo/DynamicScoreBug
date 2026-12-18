@@ -13,7 +13,7 @@ namespace CustomScoreboard.UI
     /// </summary>
     public partial class CustomBroadcastScoreboard
     {
-        private void Event_OnGamePhaseChanged(Dictionary<string, object> message)
+        private void HandleGamePhaseChanged(GamePhase phase)
         {
             try
             {
@@ -21,12 +21,6 @@ namespace CustomScoreboard.UI
                 {
                     HideOriginalScoreboard();
                     _originalScoreboardHidden = true;
-                }
-
-                if (!TryGetMessageValue(message, out GamePhase phase, "newGamePhase", "gamePhase", "phase"))
-                {
-                    DebugWarning("[CustomScoreboard] Event_OnGamePhaseChanged missing phase payload");
-                    return;
                 }
 
             string phaseName = phase.ToString().ToLowerInvariant();
@@ -82,6 +76,7 @@ namespace CustomScoreboard.UI
                 lastRedScore = 0;
                 playerShots.Clear();
                 cachedPlayerStats.Clear();
+                nativeGoalieStats.Clear();
                 
                 // Clear Stats mod dictionaries for new game
                 lock (playerHits)
@@ -146,14 +141,14 @@ namespace CustomScoreboard.UI
                 if (lastBlueScore > lastRedScore)
                 {
                     winner = PlayerTeam.Blue;
-                    // Shutout only counts if game ended in regulation (period 3 or less) AND opponent has 0 goals
-                    isShutout = (lastRedScore == 0 && currentPeriod <= 3);
+                    // Shutout only counts if game ended in regulation AND opponent has 0 goals
+                    isShutout = (lastRedScore == 0 && !IsOvertimeNow());
                 }
                 else if (lastRedScore > lastBlueScore)
                 {
                     winner = PlayerTeam.Red;
-                    // Shutout only counts if game ended in regulation (period 3 or less) AND opponent has 0 goals
-                    isShutout = (lastBlueScore == 0 && currentPeriod <= 3);
+                    // Shutout only counts if game ended in regulation AND opponent has 0 goals
+                    isShutout = (lastBlueScore == 0 && !IsOvertimeNow());
                 }
                 
                 // Show win animation if there's a winner
@@ -185,8 +180,8 @@ namespace CustomScoreboard.UI
                                 DebugLog($"[CustomScoreboard] Showing REGULAR win for {winner.Value}");
                             }
                             
-                            // Populate player shots from UIScoreboard before showing summary
-                            TryUpdateShotsFromStatsMod();
+                            // Make sure the shot totals are current before showing the summary
+                            UpdateTeamShotsFromPlayerSOG();
                             
                             // Update Stats mod data IMMEDIATELY before it gets cleared
                             UpdateStatsFromStatsMod();
@@ -240,11 +235,21 @@ namespace CustomScoreboard.UI
             }
             catch (Exception ex)
             {
-                DebugWarning($"[CustomScoreboard] Error in Event_OnGamePhaseChanged: {ex.Message}");
+                DebugWarning($"[CustomScoreboard] Error in HandleGamePhaseChanged: {ex.Message}");
             }
         }
 
-        private void Event_OnGameStateChanged(Dictionary<string, object> message)
+        private void OnGameStateChanged(GameStateChanged message)
+        {
+            HandleGameState(message.NewGameState, false);
+        }
+
+        /// <summary>
+        /// Applies a game state to the scorebug. <paramref name="isSync"/> marks a catch-up read
+        /// of the current state (joining mid-game, UI rebuild) rather than a live change, so a
+        /// score that is already on the board is not mistaken for a goal that was just scored.
+        /// </summary>
+        private void HandleGameState(GameState gameState, bool isSync)
         {
             try
             {
@@ -254,10 +259,10 @@ namespace CustomScoreboard.UI
                 _originalScoreboardHidden = true;
             }
 
-            if (!TryGetMessageValue(message, out GameState gameState, "newGameState", "gameState", "state"))
+            if (isSync)
             {
-                DebugWarning("[CustomScoreboard] Event_OnGameStateChanged missing game state payload");
-                return;
+                lastBlueScore = gameState.BlueScore;
+                lastRedScore = gameState.RedScore;
             }
 
             int previousBlueScore = lastBlueScore;
@@ -275,7 +280,7 @@ namespace CustomScoreboard.UI
                 
                 if (shootoutUIType != null)
                 {
-                    var shootoutUI = FindFirstObjectByType(shootoutUIType);
+                    var shootoutUI = FindAnyObjectByType(shootoutUIType);
                     if (shootoutUI != null)
                     {
                         var activeField = shootoutUI.GetType().GetField("isShootoutActive", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.Public);
@@ -310,15 +315,15 @@ namespace CustomScoreboard.UI
             
             SetTime(gameState.Tick);
 
-            // Detect phase changes and trigger phase change handling (Event_OnGamePhaseChanged removed in 310)
+            // The game only publishes whole GameStates, so phase changes are detected here.
             if (gameState.Phase != currentPhase)
             {
-                var phaseMessage = new Dictionary<string, object> { { "newGamePhase", gameState.Phase } };
-                Event_OnGamePhaseChanged(phaseMessage);
+                HandleGamePhaseChanged(gameState.Phase);
             }
 
             // Update the game state values
             currentPeriod = gameState.Period;
+            currentIsOvertime = gameState.IsOvertime;
             
             // Check if score went to 0-0 (new game starting mid-game)
             bool scoresWereNonZero = (lastBlueScore > 0 || lastRedScore > 0);
@@ -334,6 +339,7 @@ namespace CustomScoreboard.UI
                 SetRedShots(0);
                 playerShots.Clear();
                 cachedPlayerStats.Clear();
+                nativeGoalieStats.Clear();
                 DebugLog("[CustomScoreboard] New game detected (0-0 score, period 1) - reset all stats");
             }
             
@@ -388,20 +394,18 @@ namespace CustomScoreboard.UI
             lastBlueScore = gameState.BlueScore;
             lastRedScore = gameState.RedScore;
 
-            // Recompute team shot totals from the authoritative per-player SOG (playerSOG is
-            // refreshed every 5s by the periodic loop). Fall back to the brittle UIScoreboard
-            // label scrape only when no Stats data is available for the current roster.
-            if (!UpdateTeamShotsFromPlayerSOG())
-            {
-                TryUpdateShotsFromStatsMod();
-            }
+            // Recompute team shot totals from the per-player shots on goal.
+            UpdateTeamShotsFromPlayerSOG();
             }
             catch (Exception ex)
             {
-                DebugWarning($"[CustomScoreboard] Error in Event_OnGameStateChanged: {ex.Message}");
+                DebugWarning($"[CustomScoreboard] Error in HandleGameState: {ex.Message}");
             }
         }
 
+        // The score went up. Normally the GoalScored event drives the goal animation, but the
+        // score (a replicated variable) and the event (an RPC) are not ordered relative to each
+        // other, so give the event a moment to arrive and only animate from here if it never does.
         private void TriggerGoalFallbackFromGameState(PlayerTeam team, int newScore, int oldScore)
         {
             try
@@ -416,23 +420,43 @@ namespace CustomScoreboard.UI
                     return;
                 }
 
-                _lastGoalAnimationTriggerTime = Time.time;
+                float detectedAt = Time.time;
 
-                bool useMetric = SettingsManager.Units == Units.Metric;
-                string unitLabel = useMetric ? "KPH" : "MPH";
+                DOTween.Sequence()
+                    .SetTarget(this)
+                    .AppendInterval(0.5f)
+                    .OnComplete(() =>
+                    {
+                        try
+                        {
+                            // GoalScored arrived in the meantime and has handled this goal.
+                            if (_lastGoalAnimationTriggerTime >= detectedAt - 0.8f)
+                            {
+                                return;
+                            }
 
-                DebugLog($"[CustomScoreboard] Fallback goal trigger from GameState for {team}");
+                            _lastGoalAnimationTriggerTime = Time.time;
 
-                if (isShootoutActive)
-                {
-                    ShowShotSpeedPopup(0f, team, unitLabel);
-                    return;
-                }
+                            string unitLabel = GetSpeedUnitLabel();
 
-                ShowGoalAnimation(team, () =>
-                {
-                    ShowShotSpeedPopup(0f, team, unitLabel);
-                }, false);
+                            DebugLog($"[CustomScoreboard] Fallback goal trigger from GameState for {team}");
+
+                            if (isShootoutActive)
+                            {
+                                ShowShotSpeedPopup(0f, team, unitLabel);
+                                return;
+                            }
+
+                            ShowGoalAnimation(team, () =>
+                            {
+                                ShowShotSpeedPopup(0f, team, unitLabel);
+                            }, false);
+                        }
+                        catch (Exception ex)
+                        {
+                            DebugWarning($"[CustomScoreboard] Error in fallback goal trigger: {ex.Message}");
+                        }
+                    });
             }
             catch (Exception ex)
             {
@@ -440,21 +464,14 @@ namespace CustomScoreboard.UI
             }
         }
         
-        // Force a sync from the live GameManager.GameState (important when joining mid-game).
-        // Replaces the old text-scraping of native UIScoreboard labels — we have the real
-        // NetworkVariable<GameState> right here, so just feed it through the same handler the
-        // event would have called.
+        // Force a sync from the game's replicated GameState (important when joining mid-game
+        // or after the scorebug has been rebuilt).
         private void PollGameState()
         {
             try
             {
-                var gm = NetworkBehaviourSingleton<GameManager>.Instance;
-                if (gm == null || gm.GameState == null) return;
-
-                Event_OnGameStateChanged(new Dictionary<string, object>
-                {
-                    { "newGameState", gm.GameState.Value }
-                });
+                if (!GameAccess.IsPlaying) return;
+                HandleGameState(GameAccess.GameState, true);
             }
             catch (Exception e)
             {
@@ -462,20 +479,12 @@ namespace CustomScoreboard.UI
             }
         }
 
-        private void Event_OnGoalScored(Dictionary<string, object> message)
+        private void OnGoalScored(GoalScored message)
         {
             try
             {
-                Debug.Log($"[Scoreboard] Event_OnGoalScored fired. Keys: {string.Join(", ", message.Keys)}");
-
-                // Defensive team extraction — B310 uses "byTeam", older builds used "team"
-                PlayerTeam team = PlayerTeam.Blue;
-                if (message.ContainsKey("byTeam"))
-                    team = (PlayerTeam)message["byTeam"];
-                else if (message.ContainsKey("team"))
-                    team = (PlayerTeam)message["team"];
-                else
-                    Debug.LogWarning("[Scoreboard] Goal event missing team key — defaulting to Blue");
+                PlayerTeam team = message.ByTeam;
+                DebugLog($"[CustomScoreboard] GoalScored fired for {team}");
 
                 _lastGoalAnimationTriggerTime = Time.time;
 
@@ -490,13 +499,13 @@ namespace CustomScoreboard.UI
                 }
 
                 // Cache the last goal for /summaryS command
-                lastGoalMessage = new Dictionary<string, object>(message);
-                lastGoalMessage["team"] = team;
+                lastGoalMessage = message;
                 DebugLog($"[CustomScoreboard] Cached lastGoalMessage for team {team}");
 
                 // Track player goals for HAT TRICK detection
                 bool isHatTrick = false;
-                if (message.ContainsKey("goalPlayer") && message["goalPlayer"] is Player goalPlayer)
+                Player goalPlayer = message.GoalPlayer;
+                if (goalPlayer != null)
                 {
                     ulong goalPlayerClientId = goalPlayer.OwnerClientId;
                     if (!playerGoals.ContainsKey(goalPlayerClientId))
@@ -506,7 +515,7 @@ namespace CustomScoreboard.UI
                     if (playerGoals[goalPlayerClientId] == 3)
                     {
                         isHatTrick = true;
-                        DebugLog($"[CustomScoreboard] HAT TRICK! Player {goalPlayer.Username.Value} has scored 3 goals!");
+                        DebugLog($"[CustomScoreboard] HAT TRICK! Player {goalPlayer.Username} has scored 3 goals!");
                     }
                 }
 
@@ -517,7 +526,7 @@ namespace CustomScoreboard.UI
                     return;
                 }
 
-                bool isOvertime = (currentPeriod > 3);
+                bool isOvertime = IsOvertimeNow();
 
                 ShowGoalAnimation(team, () => {
                     if (isOvertime)
@@ -554,7 +563,7 @@ namespace CustomScoreboard.UI
             }
             catch (Exception ex)
             {
-                Debug.LogError($"[Scoreboard] Error in Event_OnGoalScored: {ex.Message}\n{ex.StackTrace}");
+                Debug.LogError($"[Scoreboard] Error in OnGoalScored: {ex.Message}\n{ex.StackTrace}");
             }
         }
 
@@ -607,184 +616,34 @@ namespace CustomScoreboard.UI
             }
         }
 
-        private void Event_OnStatsTrigger(Dictionary<string, object> message)
-        {
-            try
-            {
-            // The Stats mod triggers this event with shot and save data
-            // Log all keys to see what data is available
-            DebugLog("[CustomScoreboard] Event_OnStatsTrigger received with keys: " + string.Join(", ", message.Keys));
-            
-            foreach (var key in message.Keys)
-            {
-                DebugLog($"[CustomScoreboard] Event_OnStatsTrigger - {key}: {message[key]}");
-            }
-            
-            // Try to extract team shot data - try various possible key names
-            if (message.ContainsKey("blueShots"))
-            {
-                int blueShots = (int)message["blueShots"];
-                SetBlueShots(blueShots);
-                DebugLog($"[CustomScoreboard] Blue shots updated: {blueShots}");
-            }
-            
-            if (message.ContainsKey("redShots"))
-            {
-                int redShots = (int)message["redShots"];
-                SetRedShots(redShots);
-                DebugLog($"[CustomScoreboard] Red shots updated: {redShots}");
-            }
-            
-            // Alternative: try accessing sog array
-            if (message.ContainsKey("sog"))
-            {
-                UpdateTeamShotsFromSOG(message["sog"]);
-            }
-            
-            // Process individual player stats from Stats mod
-            // Stats mod sends data with keys like: "playerSteamId", "sog", "hit", "pass", "takeaway", "turnover", "sticksv"
-            if (message.ContainsKey("playerSteamId"))
-            {
-                string steamId = message["playerSteamId"].ToString();
-                
-                // Hits
-                if (message.ContainsKey("hit"))
-                {
-                    int hits = Convert.ToInt32(message["hit"]);
-                    playerHits[steamId] = hits;
-                    DebugLog($"[CustomScoreboard] Updated hits for {steamId}: {hits}");
-                }
-                
-                // Passes
-                if (message.ContainsKey("pass"))
-                {
-                    int passes = Convert.ToInt32(message["pass"]);
-                    playerPasses[steamId] = passes;
-                    DebugLog($"[CustomScoreboard] Updated passes for {steamId}: {passes}");
-                }
-                
-                // Takeaways
-                if (message.ContainsKey("takeaway"))
-                {
-                    int takeaways = Convert.ToInt32(message["takeaway"]);
-                    playerTakeaways[steamId] = takeaways;
-                    DebugLog($"[CustomScoreboard] Updated takeaways for {steamId}: {takeaways}");
-                }
-                
-                // Turnovers
-                if (message.ContainsKey("turnover"))
-                {
-                    int turnovers = Convert.ToInt32(message["turnover"]);
-                    playerTurnovers[steamId] = turnovers;
-                    DebugLog($"[CustomScoreboard] Updated turnovers for {steamId}: {turnovers}");
-                }
-                
-                // Stick saves (for goalies)
-                // No stick saves data - Stats mod doesn't track this
-            }
-            }
-            catch (Exception ex)
-            {
-                DebugWarning($"[CustomScoreboard] Error in Event_OnStatsTrigger: {ex.Message}");
-            }
-        }
-        
-        private void UpdateTeamShotsFromSOG(object sogData)
-        {
-            // Try to parse the SOG data and sum by team
-            try
-            {
-                DebugLog($"[CustomScoreboard] SOG data type: {sogData.GetType()}");
-                // The sog data might be a list of {Key: steamId, Value: shotCount}
-                // We need to match each player's steamId to their team and sum
-                
-                int blueShotsTotal = 0;
-                int redShotsTotal = 0;
-                
-                // Try to access PlayerManager to get player teams
-                var playerManager = GetPlayerManager();
-                if (playerManager != null)
-                {
-                    var players = playerManager.GetPlayers(false);
-                    
-                    // sogData should be iterable - try to cast it
-                    if (sogData is System.Collections.IEnumerable enumerable)
-                    {
-                        foreach (var item in enumerable)
-                        {
-                            // Each item should have Key (steamId) and Value (shots)
-                            var itemType = item.GetType();
-                            var keyProp = itemType.GetProperty("Key");
-                            var valueProp = itemType.GetProperty("Value");
-                            
-                            if (keyProp != null && valueProp != null)
-                            {
-                                string steamId = keyProp.GetValue(item)?.ToString();
-                                int shots = Convert.ToInt32(valueProp.GetValue(item));
-                                
-                                // Find player with this steam ID and add to their team's total
-                                var player = players.FirstOrDefault(p => p.SteamId.Value.ToString() == steamId);
-                                if (player != null)
-                                {
-                                    if (player.Team == PlayerTeam.Blue)
-                                        blueShotsTotal += shots;
-                                    else if (player.Team == PlayerTeam.Red)
-                                        redShotsTotal += shots;
-                                }
-                            }
-                        }
-                        
-                        SetBlueShots(blueShotsTotal);
-                        SetRedShots(redShotsTotal);
-                        DebugLog($"[CustomScoreboard] Team shots calculated - Blue: {blueShotsTotal}, Red: {redShotsTotal}");
-                    }
-                }
-            }
-            catch (System.Exception ex)
-            {
-                DebugWarning($"[CustomScoreboard] Error parsing SOG data: {ex.Message}");
-            }
-        }
-
-        // Authoritative live team-total producer: sums the per-player SOG the mod already
-        // collects reliably — playerSOG (by SteamId, from the Stats-mod reflection in
-        // UpdateStatsFromStatsMod) with playerShots (by clientId, from BATCHSOG) as the same
-        // fallback the end-of-game summaries use. Unlike TryUpdateShotsFromStatsMod, this never
-        // reads native UIScoreboard label positions, so it is immune to other mods (Toaster*,
-        // RinkCompanion, etc.) reordering/renaming the player rows.
-        // Returns true when it found Stats data and updated the totals; false when no current
-        // player has shot data yet, so the caller can fall back to the UI scrape.
+        // Live team-total producer: sums each current player's shots on goal. The game now
+        // tracks shots natively (Player.ShotsOnGoal); a stats mod's figure is preferred when one
+        // is present for that player - playerSOG (by SteamId, from the Stats-mod reflection in
+        // UpdateStatsFromStatsMod), then playerShots (by clientId, from BATCHSOG) - so servers
+        // running their own shot rules still show their numbers.
+        // Returns true when the totals were refreshed.
         private bool UpdateTeamShotsFromPlayerSOG()
         {
             try
             {
-                var playerManager = GetPlayerManager();
-                if (playerManager == null) return false;
+                var players = GameAccess.Players;
+                if (players.Count == 0) return false;
 
-                var players = playerManager.GetPlayers(false);
                 int blue = 0, red = 0;
-                bool anyData = false;
 
                 // playerHits is the shared monitor guarding playerSOG against the log-monitor thread.
                 lock (playerHits)
                 {
                     foreach (var player in players)
                     {
-                        string steamId = player.SteamId.Value.ToString();
-                        ulong clientId = player.OwnerClientId;
+                        if (player == null) continue;
 
-                        int shots = 0;
-                        if (playerSOG.TryGetValue(steamId, out int sogValue)) { shots = sogValue; anyData = true; }
-                        else if (playerShots.TryGetValue(clientId, out int shotsValue)) { shots = shotsValue; anyData = true; }
+                        int shots = GetPlayerShotsOnGoalUnlocked(player);
 
                         if (player.Team == PlayerTeam.Blue) blue += shots;
                         else if (player.Team == PlayerTeam.Red) red += shots;
                     }
                 }
-
-                // No data for any current player yet (Stats source absent, or no SOG sent yet).
-                // Report failure so the UI-scrape fallback can try instead of zeroing a real total.
-                if (!anyData) return false;
 
                 // Direct assignment (NOT a max ratchet) so totals self-heal on roster changes,
                 // and only touch the label when the value actually changed (avoids log spam).
@@ -799,152 +658,70 @@ namespace CustomScoreboard.UI
             }
         }
 
-        private void TryUpdateShotsFromStatsMod()
+        /// <summary>
+        /// One player's shots on goal: a stats mod's count when it has one, otherwise the game's
+        /// own. The caller must hold the playerHits lock.
+        /// </summary>
+        private int GetPlayerShotsOnGoalUnlocked(Player player)
         {
-            // Read shot data directly from the UIScoreboard where Stats mod displays it
-            LogShotData("Starting TryUpdateShotsFromStatsMod - looking for shots in UIScoreboard");
-            
-            try
+            string steamId = player.SteamId;
+            if (!string.IsNullOrEmpty(steamId) && playerSOG.TryGetValue(steamId, out int sogValue)) return sogValue;
+            if (playerShots.TryGetValue(player.OwnerClientId, out int shotsValue)) return shotsValue;
+            return player.ShotsOnGoal;
+        }
+
+        private int GetPlayerShotsOnGoal(Player player)
+        {
+            if (player == null) return 0;
+            lock (playerHits)
             {
-                var uiScoreboard = FindFirstObjectByType<UIScoreboard>();
-                var playerManager = GetPlayerManager();
-                if (uiScoreboard != null && playerManager != null)
-                {
-                    var players = playerManager.GetPlayers(false);
-                    int blueShots = 0;
-                    int redShots = 0;
-                    int blueSavesTotal = 0;
-                    int redSavesTotal = 0;
-                    
-                    LogShotData($"Found {players.Count} players in PlayerManager");
-                    
-                    // Access the playerVisualElementMap using reflection
-                    var playerMapField = GetPrivateInstanceField(typeof(UIScoreboard), "playerVisualElementMap");
-                    
-                    if (playerMapField != null)
-                    {
-                        var playerMap = playerMapField.GetValue(uiScoreboard) as Dictionary<Player, VisualElement>;
-                        
-                        if (playerMap != null)
-                        {
-                            LogShotData($"playerVisualElementMap found with {playerMap.Count} entries");
-                            
-                            foreach (var kvp in playerMap)
-                            {
-                                Player player = kvp.Key;
-                                VisualElement playerRow = kvp.Value;
-                                
-                                // Try to find the SOG label that Stats mod adds
-                                // It might be in a container with class or name containing "SOG" or "Shots"
-                                var allLabels = playerRow.Query<Label>().ToList();
-                                var sogLabel = allLabels.Where(l => 
-                                    l.name != null && (l.name.Contains("SOG") || l.name.Contains("Shot"))).FirstOrDefault();
-                                
-                                // If no named label, try to find by position (Stats mod adds columns)
-                                if (sogLabel == null)
-                                {
-                                    // The SOG/S% column is after Goals, Assists, Points, Ping columns
-                                    // SOG should be around index 7-8 (after standard columns)
-                                    if (allLabels.Count > 7)
-                                    {
-                                        sogLabel = allLabels[7]; // Adjust index if needed
-                                    }
-                                }
-                                
-                                if (sogLabel != null && !string.IsNullOrEmpty(sogLabel.text))
-                                {
-                                    // Parse the SOG value (might be "5" or "5/100%" format)
-                                    string sogText = sogLabel.text.Split('/')[0].Trim();
-                                    if (int.TryParse(sogText, out int shots))
-                                    {
-                                        if (player.Team == PlayerTeam.Blue)
-                                            blueShots += shots;
-                                        else if (player.Team == PlayerTeam.Red)
-                                            redShots += shots;
-                                        
-                                        LogShotData($"Player {player.Username.Value} ({player.Team}): {shots} shots, clientId={player.OwnerClientId}");
-                                        playerShots[player.OwnerClientId] = shots;
-                                    }
-                                }
-                                
-                                // Try to find stick saves label/column
-                                var savesLabels = playerRow.Query<Label>().ToList();
-                                var savesLabel = savesLabels.Where(l => 
-                                    l.name != null && (l.name.Contains("save") || l.name.Contains("Save"))).FirstOrDefault();
-                                
-                                if (savesLabel == null)
-                                {
-                                    // Try to find by position (saves might be in next column after SOG)
-                                    if (savesLabels.Count > 8)
-                                    {
-                                        savesLabel = savesLabels[8]; // Adjust index if needed
-                                    }
-                                }
-                                
-                                if (savesLabel != null && !string.IsNullOrEmpty(savesLabel.text))
-                                {
-                                    // Parse save count
-                                    string savesText = savesLabel.text.Trim();
-                                    if (int.TryParse(savesText, out int saves))
-                                    {
-                                        if (player.Team == PlayerTeam.Blue)
-                                            blueSavesTotal += saves;
-                                        else if (player.Team == PlayerTeam.Red)
-                                            redSavesTotal += saves;
-                                        
-                                        DebugLog($"[CustomScoreboard] Player {player.Username.Value} ({player.Team}): {saves} saves");
-                                    }
-                                }
-                            }
-                            
-                            LogShotData($"Total shots from scoreboard - Blue: {blueShots}, Red: {redShots}");
-                            LogShotData($"Total saves from scoreboard - Blue: {blueSavesTotal}, Red: {redSavesTotal}");
-                            
-                            // Only update if the new value is higher (don't decrease when players leave)
-                            if (blueShots > blueTeamShots)
-                            {
-                                blueTeamShots = blueShots;
-                                SetBlueShots(blueShots);
-                            }
-                            if (redShots > redTeamShots)
-                            {
-                                redTeamShots = redShots;
-                                SetRedShots(redShots);
-                            }
-                            if (blueSavesTotal > blueSaves)
-                            {
-                                blueSaves = blueSavesTotal;
-                            }
-                            if (redSavesTotal > redSaves)
-                            {
-                                redSaves = redSavesTotal;
-                            }
-                        }
-                    }
-                }
-            }
-            catch (System.Exception ex)
-            {
-                LogShotData($"ERROR reading shots from scoreboard: {ex.Message}\n{ex.StackTrace}");
+                return GetPlayerShotsOnGoalUnlocked(player);
             }
         }
 
-        /// <summary>
-        /// Tries to read a value from the event message dictionary using one or more candidate keys.
-        /// Returns true and sets <paramref name="value"/> when the first matching key is found.
-        /// </summary>
-        private static bool TryGetMessageValue<T>(Dictionary<string, object> message, out T value, params string[] keys)
+        // The native per-player shot statistics changed: refresh the totals straight away
+        // instead of waiting for the next clock tick.
+        private void OnPlayerShotsOnGoalChanged(PlayerShotsOnGoalChanged message)
         {
-            foreach (var key in keys)
+            UpdateTeamShotsFromPlayerSOG();
+            CachePlayerStats(message.Player);
+        }
+
+        private void OnPlayerSavesChanged(PlayerSavesChanged message)
+        {
+            CachePlayerStats(message.Player);
+        }
+
+        private void OnPlayerGoalsAgainstChanged(PlayerGoalsAgainstChanged message)
+        {
+            CachePlayerStats(message.Player);
+        }
+
+        // Last chance to remember a player's line before they leave, so they still appear in
+        // the end-of-game summary.
+        private void OnPlayerDespawned(PlayerDespawned message)
+        {
+            CachePlayerStats(message.Player);
+        }
+
+        /// <summary>True once the game has gone past regulation.</summary>
+        private bool IsOvertimeNow()
+        {
+            return currentIsOvertime || currentPeriod > GetRegulationPeriods();
+        }
+
+        /// <summary>How many periods regulation has on this server (3 unless the game mode says otherwise).</summary>
+        private static int GetRegulationPeriods()
+        {
+            try
             {
-                if (message.ContainsKey(key) && message[key] is T typedValue)
-                {
-                    value = typedValue;
-                    return true;
-                }
+                int maxPeriods = GlobalStateManager.GameModeClientConfig.MaxPeriods;
+                return maxPeriods > 0 ? maxPeriods : 3;
             }
-            value = default;
-            return false;
+            catch
+            {
+                return 3;
+            }
         }
     }
 }

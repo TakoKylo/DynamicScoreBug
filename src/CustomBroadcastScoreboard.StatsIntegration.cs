@@ -375,12 +375,11 @@ namespace CustomScoreboard.UI
                     if (_trcGetStats == null) return; // TRC not loaded (yet) — retry on a later tick
                 }
 
-                var playerManager = GetPlayerManager();
-                if (playerManager == null) return;
-
-                foreach (var player in playerManager.GetPlayers(false))
+                foreach (var player in GameAccess.Players)
                 {
-                    string steamId = player.SteamId.Value.ToString();
+                    if (player == null) continue;
+                    string steamId = player.SteamId;
+                    if (string.IsNullOrEmpty(steamId)) continue;
                     var entry = _trcGetStats.Invoke(null, new object[] { steamId });
                     if (entry == null) continue; // no stats for this player yet
 

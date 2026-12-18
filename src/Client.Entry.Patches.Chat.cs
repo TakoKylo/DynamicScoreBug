@@ -15,7 +15,7 @@ public sealed partial class Scoreboard_ClientMod
             // Check for popup commands
             if (lowerCmd.StartsWith("/"))
             {
-                var scoreboard = UnityEngine.Object.FindFirstObjectByType<CustomScoreboard.UI.CustomBroadcastScoreboard>();
+                var scoreboard = _staticScoreboard;
 
                 if (scoreboard != null)
                 {
@@ -99,14 +99,14 @@ public sealed partial class Scoreboard_ClientMod
         return true; // Allow other messages through
     }
 
-    public static void Chat_MessageReceived_Postfix(ChatMessage chatMessage)
+    public static void HandleChatMessage(ChatMessage chatMessage)
     {
         try
         {
             string message = chatMessage?.Content.ToString();
             if (string.IsNullOrEmpty(message)) return;
 
-            var scoreboard = UnityEngine.Object.FindFirstObjectByType<CustomScoreboard.UI.CustomBroadcastScoreboard>();
+            var scoreboard = _staticScoreboard;
 
             // Check for warmup/start commands or vote passes (reset stats when game resets)
             if (message.Contains("Starting warmup") || message.Contains("Warmup vote passed") ||
@@ -202,7 +202,7 @@ public sealed partial class Scoreboard_ClientMod
         }
         catch (Exception e)
         {
-            Debug.LogError("[Scoreboard] Error in chat message postfix: " + e);
+            Debug.LogError("[Scoreboard] Error handling chat message: " + e);
         }
     }
 

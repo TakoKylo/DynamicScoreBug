@@ -3,7 +3,7 @@
 // This replaced the shared PonceMods ModMenuHub. The hub was a second menu layer (MOD HUB, then a
 // list of mods, then the mod) that also owned the cursor and the vanilla menu buttons on every
 // mod's behalf; the config panel now owns those itself (see ScoreboardUIManager), and this class
-// only has to put one button in each menu and keep it there across the game's menu rebuilds.
+// only has to put one button in each menu and keep it there across the game's UI reloads.
 
 using System;
 using System.Reflection;
@@ -19,11 +19,6 @@ namespace CustomScoreboard.UI
         private const string ButtonText = "SCOREBUG";
         private const float PollInterval = 0.5f;
 
-        // Where the button lands in each menu's button stack, counted from the top. Matches where
-        // the old MOD HUB entry sat so muscle memory carries over.
-        private const int MainMenuInsertIndex = 4;
-        private const int PauseMenuInsertIndex = 2;
-
         private static readonly Color32 FallbackButtonBg = new Color32(57, 57, 57, 255);
 
         private ScoreboardUIManager _ui;
@@ -32,6 +27,8 @@ namespace CustomScoreboard.UI
         private FieldInfo _fiPauseSettings;
         private UITK.Button _mainMenuButton;
         private UITK.Button _pauseMenuButton;
+        private UIMainMenu _mainMenu;
+        private UIPauseMenu _pauseMenu;
 
         public void SetUIManager(ScoreboardUIManager ui)
         {
@@ -64,11 +61,13 @@ namespace CustomScoreboard.UI
 
             try
             {
-                var uiManager = MonoBehaviourSingleton<UIManager>.Instance;
-                if (uiManager == null) return;
+                // The menus are views owned by the game's UIManager; look them up once and keep
+                // them (a destroyed view compares equal to null, which triggers a fresh lookup).
+                if (_mainMenu == null) _mainMenu = UnityEngine.Object.FindAnyObjectByType<UIMainMenu>();
+                if (_pauseMenu == null) _pauseMenu = UnityEngine.Object.FindAnyObjectByType<UIPauseMenu>();
 
-                _mainMenuButton = EnsureButton(uiManager.MainMenu, _fiMainSettings, _mainMenuButton, MainMenuInsertIndex);
-                _pauseMenuButton = EnsureButton(uiManager.PauseMenu, _fiPauseSettings, _pauseMenuButton, PauseMenuInsertIndex);
+                _mainMenuButton = EnsureButton(_mainMenu, _fiMainSettings, _mainMenuButton);
+                _pauseMenuButton = EnsureButton(_pauseMenu, _fiPauseSettings, _pauseMenuButton);
             }
             catch (Exception e)
             {
@@ -76,9 +75,10 @@ namespace CustomScoreboard.UI
             }
         }
 
-        private UITK.Button EnsureButton(object menu, FieldInfo settingsField, UITK.Button existing, int insertAt)
+        private UITK.Button EnsureButton(UIView menu, FieldInfo settingsField, UITK.Button existing)
         {
-            if (menu == null || settingsField == null) return existing;
+            // A view has no elements until the game has attached it to the UI panel.
+            if (menu == null || settingsField == null || !menu.IsInitialized) return existing;
 
             var reference = settingsField.GetValue(menu) as UITK.Button;
             var parent = reference != null ? reference.parent : null;
@@ -91,14 +91,71 @@ namespace CustomScoreboard.UI
             var found = parent.Q<UITK.Button>(ButtonName);
             if (found != null) return found;
 
+            // Directly under the settings button, wherever the game has put that in the stack.
             var button = CreateMenuButton(reference);
-            parent.Insert(Math.Min(insertAt, parent.childCount), button);
+            parent.Insert(Math.Min(parent.IndexOf(reference) + 1, parent.childCount), button);
             return button;
         }
 
-        // Dresses the new button exactly like the game's own settings button: same USS classes,
-        // same box, same resolved colours, so it reads as part of the menu rather than bolted on.
         private UITK.Button CreateMenuButton(UITK.Button reference)
+        {
+            if (reference is global::UI.UniversalButton universal)
+            {
+                try { return CreateUniversalMenuButton(universal); }
+                catch (Exception e) { Debug.LogWarning("[Scoreboard] Could not clone the game's menu button, using a plain one: " + e.Message); }
+            }
+            return CreatePlainMenuButton(reference);
+        }
+
+        // The game's menus are built from its UniversalButton element, whose look (fill, hover,
+        // size, padding) comes entirely from USS classes on the button and on its icon/label
+        // children. Rebuilding the same element with the same classes makes the new button a real
+        // member of the menu: it picks up the game's styling, hover and any future restyle for free.
+        private UITK.Button CreateUniversalMenuButton(global::UI.UniversalButton reference)
+        {
+            var b = new global::UI.UniversalButton { name = ButtonName };
+            b.pickingMode = UITK.PickingMode.Position;
+
+            foreach (var child in reference.Children()) b.Add(CloneShell(child, 0));
+            if (b.Q<UITK.Label>("TextLabel") == null) b.Add(new UITK.Label { name = "TextLabel", pickingMode = UITK.PickingMode.Ignore });
+
+            foreach (var cls in reference.GetClasses()) b.AddToClassList(cls);
+
+            b.ButtonStyle = reference.ButtonStyle;
+            b.HoverStyle = reference.HoverStyle;
+            b.Size = reference.Size;
+            b.Padding = reference.Padding;
+            b.IconPosition = reference.IconPosition;
+            b.LabelText = ButtonText;
+            if (!string.IsNullOrEmpty(reference.text)) b.text = ButtonText;
+
+            b.clicked += OnClicked;
+            return b;
+        }
+
+        // An empty copy of an element: same type, name and classes, no content. Enough for USS to
+        // style it exactly like the original.
+        private static UITK.VisualElement CloneShell(UITK.VisualElement source, int depth)
+        {
+            UITK.VisualElement copy = null;
+            try { copy = Activator.CreateInstance(source.GetType()) as UITK.VisualElement; }
+            catch { }
+            if (copy == null) copy = source is UITK.Label ? new UITK.Label() : new UITK.VisualElement();
+
+            copy.name = source.name;
+            copy.pickingMode = source.pickingMode;
+            foreach (var cls in source.GetClasses()) copy.AddToClassList(cls);
+
+            if (depth < 4 && copy.childCount == 0)
+            {
+                foreach (var child in source.Children()) copy.Add(CloneShell(child, depth + 1));
+            }
+            return copy;
+        }
+
+        // Fallback for a menu built from plain buttons: dress the new button like the reference
+        // by copying its USS classes, box and resolved colours.
+        private UITK.Button CreatePlainMenuButton(UITK.Button reference)
         {
             var b = new UITK.Button(OnClicked) { text = ButtonText, name = ButtonName };
             foreach (var cls in reference.GetClasses()) b.AddToClassList(cls);
@@ -182,7 +239,7 @@ namespace CustomScoreboard.UI
         {
             try
             {
-                if (_ui == null) _ui = UnityEngine.Object.FindFirstObjectByType<ScoreboardUIManager>();
+                if (_ui == null) _ui = UnityEngine.Object.FindAnyObjectByType<ScoreboardUIManager>();
                 if (_ui == null)
                 {
                     Debug.LogError("[Scoreboard] ScoreboardUIManager not found - cannot open the config panel");
@@ -206,6 +263,8 @@ namespace CustomScoreboard.UI
             catch { }
             _mainMenuButton = null;
             _pauseMenuButton = null;
+            _mainMenu = null;
+            _pauseMenu = null;
         }
     }
 }

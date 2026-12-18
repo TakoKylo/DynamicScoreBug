@@ -75,8 +75,11 @@ namespace CustomScoreboard.UI
         private Dictionary<ulong, int> playerGoals = new Dictionary<ulong, int>(); // Track goals per player for HAT TRICK
         private Dictionary<ulong, int> playerShots = new Dictionary<ulong, int>(); // Track shots per player for shooting %
         
-        // Save percentage from stats mod (per goalie Steam ID)
-        private Dictionary<string, (int shots, int saves)> goalieSaveStats = new Dictionary<string, (int, int)>();
+        // Save data from a stats mod (per goalie Steam ID), stored as (saves, shots faced)
+        private Dictionary<string, (int saves, int shots)> goalieSaveStats = new Dictionary<string, (int, int)>();
+
+        // The game's own goalie numbers (per Steam ID), remembered for goalies who have left
+        private Dictionary<string, (int saves, int shots)> nativeGoalieStats = new Dictionary<string, (int, int)>();
         
         // Additional stats from Stats mod (per player Steam ID)
         private Dictionary<string, int> playerHits = new Dictionary<string, int>();
@@ -99,7 +102,7 @@ namespace CustomScoreboard.UI
             new Dictionary<ulong, (string, int, PlayerTeam, PlayerRole, int, int, int, string, string)>();
         
         // Last goal information for scoring summary command
-        private Dictionary<string, object> lastGoalMessage = null;
+        private GoalScored? lastGoalMessage = null;
         
         // Three stars tracking (from chat messages)
         private string firstStar = null;
@@ -156,6 +159,7 @@ namespace CustomScoreboard.UI
         private bool isInMainMenu = false;
         private GamePhase currentPhase = GamePhase.None;
         private int currentPeriod = 0;
+        private bool currentIsOvertime = false;
         private GamePhase previousPhase = GamePhase.None;
         private ScoreboardConfig config;
         
@@ -205,53 +209,37 @@ namespace CustomScoreboard.UI
         private int _pollGameStateCounter = 0;
         private float _lastGoalAnimationTriggerTime = -10f;
 
-        private void AddGameEventListener(string eventName, Action<Dictionary<string, object>> handler)
-        {
-            try
-            {
-                EventManager.AddEventListener(eventName, handler);
-                DebugLog($"[CustomScoreboard] Listening for event: {eventName}");
-            }
-            catch (Exception ex)
-            {
-                DebugWarning($"[CustomScoreboard] Failed to add listener for {eventName}: {ex.Message}");
-            }
-        }
-
-        private void RemoveGameEventListener(string eventName, Action<Dictionary<string, object>> handler)
-        {
-            try
-            {
-                EventManager.RemoveEventListener(eventName, handler);
-            }
-            catch { }
-        }
+        // Typed subscriptions on the game's EventManager; disposed as one in OnDestroy.
+        private readonly EventListener _gameEvents = new EventListener();
 
         private void Start()
         {
             DebugLog("[CustomScoreboard] Start() called - registering event listeners");
-            
-            // Core game state — phase changes are derived from GameState (Event_OnGamePhaseChanged was removed in 310).
-            AddGameEventListener("Event_Everyone_OnGameStateChanged", new Action<Dictionary<string, object>>(Event_OnGameStateChanged));
-            AddGameEventListener("Event_Everyone_OnGoalScored", new Action<Dictionary<string, object>>(Event_OnGoalScored));
 
-            // Connection events — Event_OnClientConnected (no payload) and Event_Everyone_OnClientConnected (with clientId) both fire.
-            AddGameEventListener("Event_Everyone_OnClientConnected", new Action<Dictionary<string, object>>(Event_OnClientConnected));
-            AddGameEventListener("Event_OnClientConnected", new Action<Dictionary<string, object>>(Event_OnClientConnected));
-            AddGameEventListener("Event_OnDisconnected", new Action<Dictionary<string, object>>(Event_Client_OnDisconnected));
-            AddGameEventListener("Event_OnMainMenuShow", new Action<Dictionary<string, object>>(Event_Client_OnMainMenuShow));
+            // Core game state. Phase changes are derived from the GameState inside the handler.
+            _gameEvents.Subscribe<GameStateChanged>(OnGameStateChanged);
+            _gameEvents.Subscribe<GoalScored>(OnGoalScored);
 
-            // Level events — renamed to Spawned/Despawned in 310.
-            AddGameEventListener("Event_Everyone_OnLevelSpawned", new Action<Dictionary<string, object>>(Event_OnLevelStarted));
-            AddGameEventListener("Event_Everyone_OnLevelDespawned", new Action<Dictionary<string, object>>(Event_OnLevelDestroyed));
+            // Connection and menu events.
+            _gameEvents.Subscribe<ClientConnected>(OnClientConnected);
+            _gameEvents.Subscribe<ClientStopped>(OnClientStopped);
+            _gameEvents.Subscribe<Disconnected>(OnDisconnected);
+            _gameEvents.Subscribe<MainMenuShown>(OnMainMenuShown);
+            _gameEvents.Subscribe<UIPhaseChanged>(OnUIPhaseChanged);
 
-            // Player stat events.
-            AddGameEventListener("Event_Everyone_OnPlayerGoalsChanged", new Action<Dictionary<string, object>>(Event_OnPlayerGoalsChanged));
-            AddGameEventListener("Event_Everyone_OnPlayerAssistsChanged", new Action<Dictionary<string, object>>(Event_OnPlayerAssistsChanged));
+            // The game rebuilds its UI panel on a reload; our elements have to follow it.
+            _gameEvents.Subscribe<UIReady>(OnUIReady);
 
-            // Stats mod integration (oomtm450_stats fires this).
-            AddGameEventListener("Event_OnStatsTrigger", new Action<Dictionary<string, object>>(Event_OnStatsTrigger));
-            
+            // Level events.
+            _gameEvents.Subscribe<LevelSpawned>(OnLevelSpawned);
+            _gameEvents.Subscribe<LevelDespawned>(OnLevelDespawned);
+
+            // Native per-player shot statistics (the game tracks these itself now).
+            _gameEvents.Subscribe<PlayerShotsOnGoalChanged>(OnPlayerShotsOnGoalChanged);
+            _gameEvents.Subscribe<PlayerSavesChanged>(OnPlayerSavesChanged);
+            _gameEvents.Subscribe<PlayerGoalsAgainstChanged>(OnPlayerGoalsAgainstChanged);
+            _gameEvents.Subscribe<PlayerDespawned>(OnPlayerDespawned);
+
             // Start log file monitoring in background thread
             StartLogMonitoring();
             
@@ -264,13 +252,13 @@ namespace CustomScoreboard.UI
 
         private System.Collections.IEnumerator InitializationCoroutine()
         {
-            // Wait for UIManager to be available
-            while (GetUIManager() == null)
+            // Wait for the game's UI panel to be loaded
+            while (GetRootVisualElement() == null)
             {
                 yield return new WaitForSeconds(0.5f);
             }
             
-            // UIManager is ready, initialize
+            // The UI root is ready, initialize
             try
             {
                 // Remove any existing UI elements before recreating
@@ -425,18 +413,8 @@ namespace CustomScoreboard.UI
                 // Restore base game scoreboard UI
                 RestoreBaseGameUI();
                 
-                // Remove all event listeners (must mirror the registration set in Start()).
-                RemoveGameEventListener("Event_Everyone_OnGameStateChanged", new Action<Dictionary<string, object>>(Event_OnGameStateChanged));
-                RemoveGameEventListener("Event_Everyone_OnGoalScored", new Action<Dictionary<string, object>>(Event_OnGoalScored));
-                RemoveGameEventListener("Event_Everyone_OnClientConnected", new Action<Dictionary<string, object>>(Event_OnClientConnected));
-                RemoveGameEventListener("Event_OnClientConnected", new Action<Dictionary<string, object>>(Event_OnClientConnected));
-                RemoveGameEventListener("Event_OnDisconnected", new Action<Dictionary<string, object>>(Event_Client_OnDisconnected));
-                RemoveGameEventListener("Event_OnMainMenuShow", new Action<Dictionary<string, object>>(Event_Client_OnMainMenuShow));
-                RemoveGameEventListener("Event_Everyone_OnLevelSpawned", new Action<Dictionary<string, object>>(Event_OnLevelStarted));
-                RemoveGameEventListener("Event_Everyone_OnLevelDespawned", new Action<Dictionary<string, object>>(Event_OnLevelDestroyed));
-                RemoveGameEventListener("Event_Everyone_OnPlayerGoalsChanged", new Action<Dictionary<string, object>>(Event_OnPlayerGoalsChanged));
-                RemoveGameEventListener("Event_Everyone_OnPlayerAssistsChanged", new Action<Dictionary<string, object>>(Event_OnPlayerAssistsChanged));
-                RemoveGameEventListener("Event_OnStatsTrigger", new Action<Dictionary<string, object>>(Event_OnStatsTrigger));
+                // Remove all event listeners registered in Start().
+                _gameEvents.Dispose();
             }
             catch (Exception ex)
             {
@@ -445,130 +423,49 @@ namespace CustomScoreboard.UI
         }
         
         /// <summary>
-        /// Restores the base game scoreboard UI and minimap colors when mod is disabled
+        /// Restores the base game scorebug when the mod is disabled.
+        /// (Minimap colours are owned by ToasterReskinLoader; the mod never writes them into the
+        /// game's minimap directly, so there is nothing to put back there.)
         /// </summary>
         private void RestoreBaseGameUI()
         {
             try
             {
-                // Show the UIGameState component (the actual scoreboard UI at the top).
-                // UIGameState isn't its own singleton in 310 — reach it through UIManager.GameState.
-                var uiGameState = MonoBehaviourSingleton<UIManager>.Instance?.GameState;
-                if (uiGameState != null)
-                {
-                    uiGameState.Show();
-                    DebugLog("[CustomScoreboard] Restored UIGameState");
-                }
-                
-                // Show all base game Scoreboard objects
-                Scoreboard[] scoreboards = UnityEngine.Object.FindObjectsByType<Scoreboard>(FindObjectsSortMode.None);
-                foreach (Scoreboard sb in scoreboards)
-                {
-                    sb.gameObject.SetActive(true);
-                }
-                if (scoreboards.Length > 0)
-                {
-                    DebugLog($"[CustomScoreboard] Restored {scoreboards.Length} base game scoreboard(s)");
-                }
-                
-                // Show the GameStateContainer in the UI root
-                var uiManager = GetUIManager();
-                if (uiManager != null)
-                {
-                    var root = uiManager.RootVisualElement;
-                    if (root != null)
-                    {
-                        var gameStateContainer = root.Q("GameStateContainer");
-                        if (gameStateContainer != null)
-                        {
-                            gameStateContainer.style.display = DisplayStyle.Flex;
-                            gameStateContainer.style.visibility = Visibility.Visible;
-                            gameStateContainer.style.opacity = 1;
-                            DebugLog("[CustomScoreboard] Restored GameStateContainer visibility");
-                        }
-                    }
-                }
-                
-                // Reset minimap player colors to default (white)
-                RestoreMinimapColors();
+                SetNativeScorebugHidden(false);
+                DebugLog("[CustomScoreboard] Restored native scorebug");
             }
             catch (Exception ex)
             {
                 DebugWarning($"[CustomScoreboard] Error restoring base game UI: {ex.Message}");
             }
         }
-        
-        /// <summary>
-        /// Restores default minimap number colors
-        /// </summary>
-        private void RestoreMinimapColors()
-        {
-            try
-            {
-                var minimap = UnityEngine.Object.FindFirstObjectByType<UIMinimap>();
-                if (minimap == null) return;
-                
-                // Get the playerBodyVisualElementMap field
-                var minimapType = typeof(UIMinimap);
-                var mapField = minimapType.GetField("playerBodyVisualElementMap", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                if (mapField == null) return;
-                
-                var playerMap = mapField.GetValue(minimap) as System.Collections.IDictionary;
-                if (playerMap == null) return;
-                
-                // Iterate through all players and reset their number colors to white
-                foreach (System.Collections.DictionaryEntry entry in playerMap)
-                {
-                    var visualElement = entry.Value as VisualElement;
-                    if (visualElement == null) continue;
-                    
-                    Label numberLabel = visualElement.Query<Label>("Number");
-                    if (numberLabel != null)
-                    {
-                        numberLabel.style.color = new StyleColor(Color.white);
-                    }
-                }
-                
-                DebugLog("[CustomScoreboard] Restored minimap colors to default");
-            }
-            catch (Exception ex)
-            {
-                DebugWarning($"[CustomScoreboard] Error restoring minimap colors: {ex.Message}");
-            }
-        }
 
         // Event handlers moved to CustomBroadcastScoreboard.Events.cs
+
+        /// <summary>
+        /// Hides or re-shows the game's own scorebug (UIGameState).
+        /// The game decides that view's display every frame from UIGameState.ShouldBeVisible, which
+        /// the mod overrides with a Harmony patch (see Client.Entry.Patches.NativeScorebug.cs). This
+        /// inline visibility is the second line of defence: the game never writes "visibility" on
+        /// the view, so it sticks even if the patch could not be applied.
+        /// </summary>
+        private void SetNativeScorebugHidden(bool hidden)
+        {
+            var nativeScorebug = GameAccess.NativeScorebug;
+            var view = nativeScorebug != null ? nativeScorebug.View : null;
+            if (view == null) return;
+
+            if (hidden)
+                view.style.visibility = Visibility.Hidden;
+            else
+                view.style.visibility = new StyleEnum<Visibility>(StyleKeyword.Null);
+        }
 
         private void HideOriginalScoreboard()
         {
             try
             {
-                // Hide the UIGameState component (the actual scoreboard UI at the top)
-                var uiManager = GetUIManager();
-                if (uiManager != null)
-                {
-                    // Directly query and hide the GameStateContainer from root
-                    var root = uiManager.RootVisualElement;
-                    if (root != null)
-                    {
-                        var gameStateContainer = root.Q("GameStateContainer");
-                        if (gameStateContainer != null && gameStateContainer.style.display != DisplayStyle.None)
-                        {
-                            gameStateContainer.style.display = DisplayStyle.None;
-                            gameStateContainer.style.visibility = Visibility.Hidden;
-                            gameStateContainer.style.opacity = 0;
-                            DebugLog("[CustomScoreboard] Hidden GameStateContainer");
-                        }
-                    }
-                    
-                    // Also hide via UIGameState component
-                    var uiGameState = MonoBehaviourSingleton<UIManager>.Instance.GameState;
-                    if (uiGameState != null && uiGameState.IsVisible)
-                    {
-                        uiGameState.Hide();
-                        DebugLog("[CustomScoreboard] Hidden UIGameState");
-                    }
-                }
+                SetNativeScorebugHidden(true);
             }
             catch (Exception ex)
             {
@@ -581,65 +478,7 @@ namespace CustomScoreboard.UI
             _originalScoreboardHidden = false; // Reset flag so it will be hidden again if needed
             try
             {
-                // Show the UIGameState component (the actual scoreboard at the top)
-                var uiManager = GetUIManager();
-                if (uiManager != null)
-                {
-                    // Directly query and show the GameStateContainer from root
-                    var root = uiManager.RootVisualElement;
-                    if (root != null)
-                    {
-                        var gameStateContainer = root.Q("GameStateContainer");
-                        if (gameStateContainer != null)
-                        {
-                            gameStateContainer.style.display = DisplayStyle.Flex;
-                            gameStateContainer.style.visibility = Visibility.Visible;
-                            gameStateContainer.style.opacity = 1;
-                            DebugLog("[CustomScoreboard] Shown GameStateContainer");
-                        }
-                    }
-                    
-                    var uiGameState = uiManager.GameState;
-                    if (uiGameState != null)
-                    {
-                        // Access the container field using reflection and show it
-                        var containerField = GetPrivateInstanceField(typeof(UIGameState), "container");
-                        
-                        if (containerField != null)
-                        {
-                            var container = containerField.GetValue(uiGameState) as VisualElement;
-                            if (container != null)
-                            {
-                                container.style.display = DisplayStyle.Flex;
-                                container.style.visibility = Visibility.Visible;
-                                container.style.opacity = 1;
-                                container.style.width = StyleKeyword.Auto;
-                                container.style.height = StyleKeyword.Auto;
-                                DebugLog("[CustomScoreboard] Shown original UIGameState container");
-                            }
-                        }
-                        
-                        // Also call Show() to properly activate it
-                        if (!uiGameState.IsVisible)
-                        {
-                            uiGameState.Show();
-                        }
-                    }
-                }
-                
-                // Also show the old 3D Scoreboard component (if it exists)
-                Scoreboard[] scoreboards = FindObjectsByType<Scoreboard>(FindObjectsSortMode.None);
-                foreach (Scoreboard sb in scoreboards)
-                {
-                    sb.gameObject.SetActive(true);
-                    
-                    // Re-enable the ScoreboardController
-                    var controller = sb.GetComponent<ScoreboardController>();
-                    if (controller != null)
-                    {
-                        controller.enabled = true;
-                    }
-                }
+                SetNativeScorebugHidden(false);
             }
             catch (Exception ex)
             {
@@ -708,6 +547,16 @@ namespace CustomScoreboard.UI
             isInitialized = false;
         }
         
+        /// <summary>
+        /// The user switched the custom scorebug off: remove ours and let the game's own show again.
+        /// </summary>
+        public void DisableCustomScoreboard()
+        {
+            RemoveScoreboardUI();
+            if (config != null) config.enableCustomScoreboard = false;
+            ShowOriginalScoreboard();
+        }
+        
         // Test methods moved to CustomBroadcastScoreboard.Tests.cs
 
         public void SetTime(int time)
@@ -746,10 +595,11 @@ namespace CustomScoreboard.UI
                 if (currentPhase == GamePhase.Play || currentPhase == GamePhase.None)
                 {
                     string periodText = "";
-                    if (period == 1) periodText = "1ST";
+                    if (IsOvertimeNow()) periodText = "OT";
+                    else if (period == 1) periodText = "1ST";
                     else if (period == 2) periodText = "2ND";
                     else if (period == 3) periodText = "3RD";
-                    else if (period > 3) periodText = "OT";
+                    else if (period > 3) periodText = period + "TH";
                     periodLabel.text = periodText;
                 }
                 // If we're in Warmup, make sure the label shows WARM-UP
@@ -857,6 +707,7 @@ namespace CustomScoreboard.UI
             playerShots.Clear();
             playerGoals.Clear();
             cachedPlayerStats.Clear();
+            nativeGoalieStats.Clear();
             hasShownWinAnimation = false;
 
             // Clear the Stats-mod dictionaries too (mirrors the Warmup reset in Event_OnGamePhaseChanged).
@@ -929,15 +780,16 @@ namespace CustomScoreboard.UI
                     return cachedTexture;
                 }
                 
-                // Get the directory where this DLL is located
-                string dllPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-                string dllDirectory = Path.GetDirectoryName(dllPath);
+                // Where the mod is installed (the DLL may sit in a B<version> sub-folder of it)
+                string dllDirectory = ScoreboardPaths.DllDir;
+                string modRoot = ScoreboardPaths.ModRoot;
                 
                 // Try multiple possible paths (new ModHub location first)
                 string[] possiblePaths = new string[]
                 {
                     Path.Combine(ScoreboardPaths.LogosDir, filename), // ModHub location (preferred)
                     Path.Combine(dllDirectory, "scorebuglogos", filename), // Next to DLL
+                    Path.Combine(modRoot, "scorebuglogos", filename), // Mod folder
                     Path.Combine(Application.dataPath, "..", "config", "Scoreboard", "scorebuglogos", filename), // Legacy location
                     Path.Combine(Application.dataPath, "..", "Plugins", "Scoreboard", "scorebuglogos", filename), // In mod folder
                     Path.Combine(Application.dataPath, "..", "scorebuglogos", filename), // Game root

@@ -12,11 +12,11 @@ A custom broadcast-style scoreboard mod for [Puck](https://store.steampowered.co
 - **Settings UI** — in-game config panel, opened from the **SCOREBUG** button in the pause or main menu. General, Presets, Advanced and Tests tabs with a search box; live hot-reload of colors/logos. Built on the shared Ponce mod design system, so it looks like Competitive Adjustments, MaxPractice and OWP (gold accent).
 - **Preset system** — share JSON preset packs of team configs; export/import via the UI.
 - **TRL sync** — when ToasterReskinLoader is installed, the scorebug can push its team colors, team names and minimap player-number colors through to TRL (sticks, helmets, jerseys, minimap icons, announcements). **Both switches default to off**, and upgrading from an older build switches them off once — they used to default on, which was never a deliberate choice, so the sync is always something you opt into. They are a one-way push: while one is on the scorebug overwrites those values inside TRL, and switching it off stops pushing rather than restoring what TRL had before. Use TRL's own menu to set those back. See [`src/Integration/README.md`](src/Integration/README.md) for why there is no restore.
-- **External Stats mod integration** — when `oomtm450_stats` is installed, the advanced summary panel surfaces hits, passes, takeaways, plus/minus, time on ice, save details.
+- **External Stats mod integration** — when `oomtm450_stats` is installed, the advanced summary panel surfaces hits, passes, takeaways, plus/minus, time on ice, save details. Without it, shots on goal, saves and save % come from the game's own player stats.
 
 ## Building
 
-This project references the game's compiled assemblies (Unity engine modules, Puck.dll, etc.) which are **not** redistributed in this repo. You need a local Puck installation to build.
+This project references the game's compiled assemblies (Unity engine modules, `Puck.dll`, `Puck.Core.dll`, `Puck.UI.dll`, etc.) which are **not** redistributed in this repo. You need a local Puck installation to build, **on the Steam `beta` branch** — this branch of the mod is written against the beta's API and does not compile against the current public build.
 
 1. Install [.NET SDK 9](https://dotnet.microsoft.com/download).
 2. Clone this repo.
@@ -33,12 +33,27 @@ This project references the game's compiled assemblies (Unity engine modules, Pu
    ```
    dotnet build
    ```
-   The output DLL is written directly into `Plugins\ScoreBug\` inside your Puck install (configured via `OutputPath` in `Scoreboard.csproj`). Adjust the `OutputPath` if your install lives elsewhere.
+   The output DLL is written directly into `Plugins\ScoreBug\` inside your Puck install. If your install lives elsewhere, pass the folder (with a trailing slash):
+   ```
+   dotnet build -p:PuckPluginDir="D:\Games\Puck\Plugins\ScoreBug\\"
+   ```
+   To build into a game-version folder (see below), add `-p:GameVersion=<number>`, which writes to `Plugins\ScoreBug\B<number>\`.
+
+### Game-version folders
+
+The beta looks inside a mod's folder for sub-folders named `B<number>` and loads the DLL from the newest one that is not newer than the running game; with no such folder it loads the DLL from the mod folder itself. The number is the first part of the game's version (the part before the first dot).
+
+A mod is only treated as built for the running game when a `B<number>` folder matches that version exactly. Otherwise the Mods menu refuses to enable it until you confirm the "enable anyway" prompt, once per game version. So either:
+
+- put `Scoreboard.dll` (with `CustomScoreboard.json`, `ScoreboardPresets.json` and `scorebuglogos\`) in `Plugins\ScoreBug\B<game version>\`, or
+- keep everything directly in `Plugins\ScoreBug\` and accept the prompt.
+
+The mod finds its shipped files in either place. Keep only one `.dll` in the folder the game loads from — it loads the first one it finds.
 
 ## Installing for users (no build needed)
 
 1. Grab `Scoreboard.dll` from a [Releases](../../releases) build (when published).
-2. Drop it into `<Puck install>\Plugins\ScoreBug\`.
+2. Drop it into `<Puck install>\Plugins\ScoreBug\` (or a `B<game version>` sub-folder of it, see [Game-version folders](#game-version-folders)), then enable it in the game's Mods menu.
 3. Drop `CustomScoreboard.json` and `ScoreboardPresets.json` into `<Puck install>\config\ModHub\Scoreboard\` (or let the mod create them on first run).
 4. Optional: copy `scorebuglogos\*.png` into `<Puck install>\config\ModHub\Scoreboard\scorebuglogos\` for default team logos.
 5. Optional: install [ToasterReskinLoader](https://github.com/) for synced equipment colors.
@@ -88,6 +103,8 @@ src/
   ScorebugTheme.cs              — the shared Ponce design system (palette + widget factories), ported from
                                   CompetitiveAdjustments' DashFall.Theme.cs with a gold accent
   ScorebugMenuButton.cs         — the SCOREBUG button in the main and pause menus
+  ScorebugInputView.cs          — registers the config panel with the game's UI so it gets the cursor and Esc
+  GameAccess.cs                 — the one place the mod looks up the game's managers, players and state
   Integration/
     ToasterReskinLoaderColorSync.cs  — reflection-based bridge to TRL (colors, names, minimap numbers)
     ToasterReskinLoaderPresetSync.cs — links team presets to TRL presets
@@ -95,7 +112,7 @@ src/
 
 ## Status
 
-Targets Puck 3.10 (game version 2026-05-07). Migrated from the 202 → 310 API. See `src/PUCK_202_TO_310_MIGRATION_GUIDE.md` for the migration notes used during the port.
+This branch targets the Puck **beta** Steam branch. The beta split the game into `Puck`, `Puck.Core` and `Puck.UI` assemblies, replaced the string-keyed events with typed ones, moved player lookups to `PlayerRegistry`, and rebuilt the UI on registered views; the mod was ported to all of that. It compiles against the beta assemblies but the port has not yet been played through in-game, so treat it as a first pass.
 
 ## License
 
