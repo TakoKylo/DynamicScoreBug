@@ -1,0 +1,84 @@
+// GameAccess.cs - the one place the mod reaches into the game for its managers.
+//
+// The game's MonoBehaviourSingleton<T>/NetworkBehaviourSingleton<T> no longer expose a public
+// Instance, and player lookups moved off PlayerManager onto the static PlayerRegistry. Everything
+// here resolves the live object once and caches it; a destroyed object compares equal to null in
+// Unity, so the cache refills itself after a teardown.
+
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace CustomScoreboard
+{
+    internal static class GameAccess
+    {
+        private static UIManager _uiManager;
+        private static UIGameState _uiGameState;
+
+        private static readonly IReadOnlyList<Player> NoPlayers = new List<Player>();
+
+        /// <summary>The game's UIManager, or null before it exists.</summary>
+        public static UIManager UI
+        {
+            get
+            {
+                if (_uiManager == null) _uiManager = Object.FindAnyObjectByType<UIManager>();
+                return _uiManager;
+            }
+        }
+
+        /// <summary>The root of the game's UI panel, or null until the panel has loaded.</summary>
+        public static VisualElement Root
+        {
+            get
+            {
+                var ui = UI;
+                return ui != null ? ui.RootVisualElement : null;
+            }
+        }
+
+        /// <summary>The game's panel settings (font, scale), or null before the UI exists.</summary>
+        public static PanelSettings PanelSettings
+        {
+            get
+            {
+                var ui = UI;
+                return ui != null && ui.PanelRenderer != null ? ui.PanelSettings : null;
+            }
+        }
+
+        /// <summary>The native scorebug view (score, clock and period at the top of the screen).</summary>
+        public static UIGameState NativeScorebug
+        {
+            get
+            {
+                if (_uiGameState == null) _uiGameState = Object.FindAnyObjectByType<UIGameState>();
+                return _uiGameState;
+            }
+        }
+
+        /// <summary>Everyone currently on the server, replay ghosts excluded. Never null.</summary>
+        public static IReadOnlyList<Player> Players
+        {
+            get
+            {
+                try { return PlayerRegistry.GetPlayers(false) ?? NoPlayers; }
+                catch { return NoPlayers; }
+            }
+        }
+
+        public static Player PlayerBySteamId(string steamId)
+        {
+            if (string.IsNullOrEmpty(steamId)) return null;
+            try { return PlayerRegistry.GetPlayerBySteamId(steamId); }
+            catch { return null; }
+        }
+
+        /// <summary>The replicated game state (phase, clock, period, score).</summary>
+        public static GameState GameState => GlobalStateManager.GameState;
+
+        /// <summary>True while the local client is on a server with the rink loaded.</summary>
+        public static bool IsPlaying => GlobalStateManager.UIPhase == UIPhase.Playing;
+    }
+}

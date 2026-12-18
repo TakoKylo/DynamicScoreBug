@@ -1,22 +1,23 @@
 using System;
-using System.Collections.Generic;
 using UnityEngine;
 using DG.Tweening;
 
 namespace CustomScoreboard.UI
 {
+    /// <summary>
+    /// Connection, menu and level event handlers. The game publishes these as typed messages
+    /// on its EventManager; the subscriptions are made in Start().
+    /// </summary>
     public partial class CustomBroadcastScoreboard
     {
-        private void Event_OnClientConnected(Dictionary<string, object> message)
+        private void OnClientConnected(ClientConnected message)
         {
             try
             {
                 DebugLog("Client connected to server - ensuring scoreboard is restored");
-            
-                // Force re-initialization when joining a server
-                isInitialized = false;
+
                 _originalScoreboardHidden = false; // Reset so we hide the original scoreboard again
-                
+
                 // Reset state and stats when connecting to server
                 isInMainMenu = false;
                 hasShownWinAnimation = false;
@@ -24,7 +25,8 @@ namespace CustomScoreboard.UI
                 redTeamShots = 0;
                 playerShots.Clear();
                 cachedPlayerStats.Clear();
-                
+                nativeGoalieStats.Clear();
+
                 // Reset shootout state in case we join mid-shootout
                 isShootoutActive = false;
                 shootoutLabelOverride = false;
@@ -32,24 +34,47 @@ namespace CustomScoreboard.UI
                 redShooters.Clear();
                 blueShootoutResults.Clear();
                 redShootoutResults.Clear();
-                
+
                 DebugLog("[CustomScoreboard] Reset all stats on server connect");
-                
+
                 // Force a poll of game state to update period display
                 DOTween.Sequence()
                     .SetTarget(this)
                     .AppendInterval(0.5f)
                     .OnComplete(() => PollGameState());
-                
-                // The Update() method will handle recreation on next frame
             }
             catch (Exception ex)
             {
-                DebugWarning($"[CustomScoreboard] Error in Event_OnClientConnected: {ex.Message}");
+                DebugWarning($"[CustomScoreboard] Error in OnClientConnected: {ex.Message}");
             }
         }
 
-        private void Event_Client_OnMainMenuShow(Dictionary<string, object> message)
+        private void OnMainMenuShown(MainMenuShown message)
+        {
+            EnterMainMenu();
+        }
+
+        // The locker room scene is the main menu; the rink scene is "Playing".
+        private void OnUIPhaseChanged(UIPhaseChanged message)
+        {
+            try
+            {
+                if (message.NewUIPhase == UIPhase.Playing)
+                {
+                    isInMainMenu = false;
+                }
+                else
+                {
+                    EnterMainMenu();
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugWarning($"[CustomScoreboard] Error in OnUIPhaseChanged: {ex.Message}");
+            }
+        }
+
+        private void EnterMainMenu()
         {
             try
             {
@@ -58,90 +83,100 @@ namespace CustomScoreboard.UI
             }
             catch (Exception ex)
             {
-                DebugWarning($"[CustomScoreboard] Error in Event_Client_OnMainMenuShow: {ex.Message}");
+                DebugWarning($"[CustomScoreboard] Error entering main menu: {ex.Message}");
             }
         }
 
-        private void Event_Client_OnDisconnected(Dictionary<string, object> message)
+        private void OnClientStopped(ClientStopped message)
+        {
+            HandleLeftServer();
+        }
+
+        private void OnDisconnected(Disconnected message)
+        {
+            HandleLeftServer();
+        }
+
+        private void HandleLeftServer()
         {
             try
             {
-                DebugLog("[CustomScoreboard] Client disconnected event received");
+                DebugLog("[CustomScoreboard] Left the server");
                 TurnOff();
                 _originalScoreboardHidden = false; // Reset so we re-hide on next connect
+
+                // The game resets its own GameState on despawn without telling listeners, so
+                // forget the phase here; otherwise the next server's first state looks unchanged.
+                currentPhase = GamePhase.None;
+                previousPhase = GamePhase.None;
             }
             catch (Exception ex)
             {
-                DebugWarning($"[CustomScoreboard] Error in Event_Client_OnDisconnected: {ex.Message}");
+                DebugWarning($"[CustomScoreboard] Error in HandleLeftServer: {ex.Message}");
             }
         }
 
-        private void Event_OnLevelStarted(Dictionary<string, object> message)
+        // The game has (re)built its UI panel. Anything we parented to the old root is gone.
+        private void OnUIReady(UIReady message)
         {
             try
             {
-                DebugLog("[CustomScoreboard] Level started event received");
+                _originalScoreboardHidden = false;
+                if (!isInitialized) return; // InitializationCoroutine is still waiting and will build it
+
+                var root = GetRootVisualElement();
+                if (root == null) return;
+                if (scoreboardContainer != null && scoreboardContainer.parent == root) return;
+
+                DebugLog("[CustomScoreboard] UI root changed - rebuilding scorebug");
+                RefreshScoreboardUI();
+                PollGameState();
+            }
+            catch (Exception ex)
+            {
+                DebugWarning($"[CustomScoreboard] Error in OnUIReady: {ex.Message}");
+            }
+        }
+
+        private void OnLevelSpawned(LevelSpawned message)
+        {
+            try
+            {
+                DebugLog("[CustomScoreboard] Level spawned event received");
                 isInMainMenu = false;
-                
+
                 // Delay scoreboard creation to ensure everything is initialized
                 DOTween.Sequence()
                     .SetTarget(this)
                     .AppendInterval(0.5f)
                     .OnComplete(() =>
                     {
-                        if (!_originalScoreboardHidden)
+                        if (!_originalScoreboardHidden && config != null && config.enableCustomScoreboard)
                         {
                             HideOriginalScoreboard();
                             _originalScoreboardHidden = true;
                         }
-                        PollGameState();
                         RefreshScoreboardUI();
+                        PollGameState();
                     });
             }
             catch (Exception ex)
             {
-                DebugWarning($"[CustomScoreboard] Error in Event_OnLevelStarted: {ex.Message}");
+                DebugWarning($"[CustomScoreboard] Error in OnLevelSpawned: {ex.Message}");
             }
         }
 
-        private void Event_OnLevelDestroyed(Dictionary<string, object> message)
+        private void OnLevelDespawned(LevelDespawned message)
         {
             try
             {
-                DebugLog("[CustomScoreboard] Level destroyed event received");
+                DebugLog("[CustomScoreboard] Level despawned event received");
                 TurnOff();
                 _originalScoreboardHidden = false;
             }
             catch (Exception ex)
             {
-                DebugWarning($"[CustomScoreboard] Error in Event_OnLevelDestroyed: {ex.Message}");
-            }
-        }
-
-        private void Event_OnPlayerGoalsChanged(Dictionary<string, object> message)
-        {
-            try
-            {
-                // Goals are tracked by Event_OnGoalScored and Event_OnGameStateChanged
-                // This event is just for individual player stat tracking, no heavy refresh needed
-                DebugLog("[CustomScoreboard] Player goals changed event received");
-            }
-            catch (Exception ex)
-            {
-                DebugWarning($"[CustomScoreboard] Error in Event_OnPlayerGoalsChanged: {ex.Message}");
-            }
-        }
-
-        private void Event_OnPlayerAssistsChanged(Dictionary<string, object> message)
-        {
-            try
-            {
-                // Assists are tracked for summary popups, no heavy refresh needed
-                DebugLog("[CustomScoreboard] Player assists changed event received");
-            }
-            catch (Exception ex)
-            {
-                DebugWarning($"[CustomScoreboard] Error in Event_OnPlayerAssistsChanged: {ex.Message}");
+                DebugWarning($"[CustomScoreboard] Error in OnLevelDespawned: {ex.Message}");
             }
         }
     }

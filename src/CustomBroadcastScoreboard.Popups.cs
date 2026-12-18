@@ -39,87 +39,52 @@ namespace CustomScoreboard.UI
 
         private void ShowSavePercentages()
         {
-            // Read save percentages directly from the Stats mod display on UIScoreboard
-            DebugLog("[CustomScoreboard] Reading save percentages from UIScoreboard for goalies");
+            DebugLog("[CustomScoreboard] Showing save percentages for goalies");
             
             try
             {
-                var uiScoreboard = FindFirstObjectByType<UIScoreboard>();
-                if (uiScoreboard != null && MonoBehaviourSingleton<PlayerManager>.Instance != null)
+                string blueSavePercent = null;
+                string redSavePercent = null;
+
+                foreach (var player in GameAccess.Players)
                 {
-                    // Access the playerVisualElementMap using reflection
-                    var playerMapField = GetPrivateInstanceField(typeof(UIScoreboard), "playerVisualElementMap");
-                    
-                    if (playerMapField != null)
+                    if (player == null) continue;
+
+                    bool isGoalie = player.Role == PlayerRole.Goalie ||
+                                    (player.PlayerPosition != null && player.PlayerPosition.Role == PlayerRole.Goalie);
+                    if (!isGoalie) continue;
+
+                    if (!TryGetGoalieSaveStats(player.SteamId, out int saves, out int shotsAgainst) || shotsAgainst <= 0)
+                        continue;
+
+                    string text = ((float)saves / shotsAgainst).ToString("0.000", System.Globalization.CultureInfo.InvariantCulture);
+
+                    if (player.Team == PlayerTeam.Blue)
                     {
-                        var playerMap = playerMapField.GetValue(uiScoreboard) as Dictionary<Player, VisualElement>;
-                        
-                        if (playerMap != null)
-                        {
-                            string blueSavePercent = null;
-                            string redSavePercent = null;
-                            
-                            foreach (var kvp in playerMap)
-                            {
-                                Player player = kvp.Key;
-                                VisualElement playerRow = kvp.Value;
-                                
-                                // Check if player is a goalie
-                                bool isGoalie = player.PlayerPosition != null && player.PlayerPosition.Role == PlayerRole.Goalie;
-                                
-                                if (isGoalie)
-                                {
-                                    // Get all labels from the player row
-                                    var allLabels = playerRow.Query<Label>().ToList();
-                                    
-                                    // Look for save percentage - it's a decimal number like "0.923"
-                                    foreach (var label in allLabels)
-                                    {
-                                        if (!string.IsNullOrEmpty(label.text))
-                                        {
-                                            string text = label.text.Trim();
-                                            
-                                            // Check if it's a decimal number (contains '.' and is between 0 and 1)
-                                            if (text.Contains(".") && float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float savePercent))
-                                            {
-                                                // Save percentages are typically between 0.000 and 1.000
-                                                if (savePercent >= 0f && savePercent <= 1f)
-                                                {
-                                                    if (player.Team == PlayerTeam.Blue)
-                                                    {
-                                                        blueSavePercent = text;
-                                                        DebugLog($"[CustomScoreboard] Found Blue goalie {player.Username.Value} with SV%: {text}");
-                                                    }
-                                                    else if (player.Team == PlayerTeam.Red)
-                                                    {
-                                                        redSavePercent = text;
-                                                        DebugLog($"[CustomScoreboard] Found Red goalie {player.Username.Value} with SV%: {text}");
-                                                    }
-                                                    break; // Found the save percentage for this goalie
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            
-                            // Show the save percentages
-                            if (blueSavePercent != null)
-                            {
-                                ShowStatPopup(blueSavePercent, PlayerTeam.Blue, "SV%");
-                            }
-                            
-                            if (redSavePercent != null)
-                            {
-                                ShowStatPopup(redSavePercent, PlayerTeam.Red, "SV%");
-                            }
-                            
-                            if (blueSavePercent == null && redSavePercent == null)
-                            {
-                                DebugWarning("[CustomScoreboard] No goalie save percentages found on scoreboard");
-                            }
-                        }
+                        blueSavePercent = text;
+                        DebugLog($"[CustomScoreboard] Blue goalie {player.Username} SV%: {text}");
                     }
+                    else if (player.Team == PlayerTeam.Red)
+                    {
+                        redSavePercent = text;
+                        DebugLog($"[CustomScoreboard] Red goalie {player.Username} SV%: {text}");
+                    }
+                }
+
+                // Show the save percentages
+                if (blueSavePercent != null)
+                {
+                    ShowStatPopup(blueSavePercent, PlayerTeam.Blue, "SV%");
+                }
+
+                if (redSavePercent != null)
+                {
+                    ShowStatPopup(redSavePercent, PlayerTeam.Red, "SV%");
+                }
+
+                if (blueSavePercent == null && redSavePercent == null)
+                {
+                    DebugWarning("[CustomScoreboard] No goalie save percentages available yet");
                 }
             }
             catch (System.Exception ex)
@@ -192,14 +157,7 @@ namespace CustomScoreboard.UI
             DebugLog("[CustomScoreboard] Showing player lineup for period 1");
             
             // Get all players
-            var playerManager = GetPlayerManager();
-            if (playerManager == null)
-            {
-                DebugWarning("[CustomScoreboard] PlayerManager is null");
-                return;
-            }
-            
-            var players = playerManager.GetPlayers(false);
+            var players = GameAccess.Players;
             DebugLog($"[CustomScoreboard] Found {players.Count} total players");
             
             // Separate players by team
@@ -490,7 +448,7 @@ namespace CustomScoreboard.UI
             
             foreach (var kvp in forwards)
             {
-                Label playerLabel = new Label(kvp.Value != null ? $"{kvp.Key}: {kvp.Value.Username.Value}" : $"{kvp.Key}: --");
+                Label playerLabel = new Label(kvp.Value != null ? $"{kvp.Key}: {kvp.Value.Username}" : $"{kvp.Key}: --");
                 playerLabel.style.fontSize = 7;
                 playerLabel.style.color = kvp.Value != null ? Color.white : new Color(0.5f, 0.5f, 0.5f);
                 if (uiFont != null) playerLabel.style.unityFont = uiFont;
@@ -508,7 +466,7 @@ namespace CustomScoreboard.UI
             
             foreach (var kvp in defense)
             {
-                Label playerLabel = new Label(kvp.Value != null ? $"{kvp.Key}: {kvp.Value.Username.Value}" : $"{kvp.Key}: --");
+                Label playerLabel = new Label(kvp.Value != null ? $"{kvp.Key}: {kvp.Value.Username}" : $"{kvp.Key}: --");
                 playerLabel.style.fontSize = 7;
                 playerLabel.style.color = kvp.Value != null ? Color.white : new Color(0.5f, 0.5f, 0.5f);
                 if (uiFont != null) playerLabel.style.unityFont = uiFont;
@@ -523,7 +481,7 @@ namespace CustomScoreboard.UI
             goalieRow.style.alignSelf = Align.Center;
             goalieRow.style.width = new StyleLength(new Length(40, LengthUnit.Percent));
             
-            Label goalieLabel = new Label(goalie != null ? $"G: {goalie.Username.Value}" : "G: --");
+            Label goalieLabel = new Label(goalie != null ? $"G: {goalie.Username}" : "G: --");
             goalieLabel.style.fontSize = 7;
             goalieLabel.style.color = goalie != null ? Color.white : new Color(0.5f, 0.5f, 0.5f);
             if (uiFont != null) goalieLabel.style.unityFont = uiFont;
@@ -535,7 +493,7 @@ namespace CustomScoreboard.UI
         {
             try
             {
-                var panelSettings = MonoBehaviourSingleton<UIManager>.Instance.PanelSettings;
+                var panelSettings = GameAccess.PanelSettings;
                 if (panelSettings != null && panelSettings.textSettings != null)
                 {
                     var fontAsset = panelSettings.textSettings.defaultFontAsset;

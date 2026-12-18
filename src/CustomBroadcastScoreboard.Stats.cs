@@ -17,53 +17,11 @@ namespace CustomScoreboard.UI
         {
             try
             {
-                var uiScoreboard = FindFirstObjectByType<UIScoreboard>();
-                if (uiScoreboard != null)
+                if (player != null)
                 {
-                    var playerMapField = GetPrivateInstanceField(typeof(UIScoreboard), "playerVisualElementMap");
-                    
-                    if (playerMapField != null)
-                    {
-                        var playerMap = playerMapField.GetValue(uiScoreboard) as Dictionary<Player, VisualElement>;
-                        
-                        if (playerMap != null && playerMap.ContainsKey(player))
-                        {
-                            VisualElement playerRow = playerMap[player];
-                            var allLabels = playerRow.Query<Label>().ToList();
-                            
-                            // Debug: Log all label texts to find correct indices
-                            DebugLog($"[CustomScoreboard] Player {player.Username.Value} has {allLabels.Count} labels");
-                            for (int i = 0; i < allLabels.Count; i++)
-                            {
-                                DebugLog($"[CustomScoreboard]   Label[{i}]: {allLabels[i].text}");
-                            }
-                            
-                            // Find Goals, Assists, Points by searching through all labels
-                            int goals = 0, assists = 0, points = 0;
-                            
-                            // Try to find them in order: Number, Name, G, A, P, +/-, Shots, etc.
-                            // Skip first 2 (number and name), then parse numeric values
-                            for (int i = 2; i < allLabels.Count && i < 7; i++)
-                            {
-                                if (int.TryParse(allLabels[i].text, out int value))
-                                {
-                                    if (i == 2) goals = value;       // Goals is usually index 2
-                                    else if (i == 3) assists = value; // Assists is usually index 3
-                                    else if (i == 4) points = value;  // Points is usually index 4
-                                }
-                            }
-                            
-                            // If points wasn't found or is 0, calculate it
-                            if (points == 0 || points != goals + assists)
-                            {
-                                points = goals + assists;
-                            }
-                            
-                            DebugLog($"[CustomScoreboard] Player {player.Username.Value} stats: {goals}G {assists}A {points}P");
-                            
-                            return (goals, assists, points);
-                        }
-                    }
+                    int goals = player.Goals;
+                    int assists = player.Assists;
+                    return (goals, assists, goals + assists);
                 }
             }
             catch (Exception ex)
@@ -73,49 +31,104 @@ namespace CustomScoreboard.UI
             
             return (0, 0, 0);
         }
-        
+
+        /// <summary>
+        /// A goalie's saves and shots faced. A stats mod's figures win when it has reported any
+        /// for that Steam ID; otherwise the game's own Saves / GoalsAgainst are used, falling back
+        /// to the numbers remembered for a goalie who has since left.
+        /// </summary>
+        private bool TryGetGoalieSaveStats(string steamId, out int saves, out int shotsAgainst)
+        {
+            saves = 0;
+            shotsAgainst = 0;
+            if (string.IsNullOrEmpty(steamId)) return false;
+
+            lock (playerHits)
+            {
+                if (goalieSaveStats.TryGetValue(steamId, out var modStats))
+                {
+                    (saves, shotsAgainst) = modStats;
+                    return true;
+                }
+            }
+
+            try
+            {
+                Player player = GameAccess.PlayerBySteamId(steamId);
+                if (player != null)
+                {
+                    int nativeSaves = player.Saves;
+                    int nativeShots = nativeSaves + player.GoalsAgainst;
+                    if (nativeShots > 0)
+                    {
+                        saves = nativeSaves;
+                        shotsAgainst = nativeShots;
+                        return true;
+                    }
+                }
+            }
+            catch { }
+
+            if (nativeGoalieStats.TryGetValue(steamId, out var cached))
+            {
+                (saves, shotsAgainst) = cached;
+                return true;
+            }
+
+            return false;
+        }
+
         private float GetGoalieSavePercentage(Player goalie)
         {
             try
             {
-                var uiScoreboard = FindFirstObjectByType<UIScoreboard>();
-                if (uiScoreboard != null)
+                if (goalie != null && TryGetGoalieSaveStats(goalie.SteamId, out int saves, out int shotsAgainst) && shotsAgainst > 0)
                 {
-                    var playerMapField = GetPrivateInstanceField(typeof(UIScoreboard), "playerVisualElementMap");
-                    
-                    if (playerMapField != null)
-                    {
-                        var playerMap = playerMapField.GetValue(uiScoreboard) as Dictionary<Player, VisualElement>;
-                        
-                        if (playerMap != null && playerMap.ContainsKey(goalie))
-                        {
-                            VisualElement playerRow = playerMap[goalie];
-                            var allLabels = playerRow.Query<Label>().ToList();
-                            
-                            // Look for save percentage - it's a decimal number like "0.923"
-                            foreach (var label in allLabels)
-                            {
-                                if (!string.IsNullOrEmpty(label.text))
-                                {
-                                    string text = label.text.Trim();
-                                    
-                                    // Check if it's a decimal number between 0 and 1
-                                    if (text.Contains(".") && float.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float savePercent))
-                                    {
-                                        if (savePercent >= 0f && savePercent <= 1f)
-                                        {
-                                            return savePercent;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    return (float)saves / shotsAgainst;
                 }
             }
             catch { }
             
             return 0f;
+        }
+
+        /// <summary>
+        /// Remembers a player's line (name, number, points, shots and goalie numbers) so they still
+        /// appear in the summaries after they leave the server.
+        /// </summary>
+        private void CachePlayerStats(Player player)
+        {
+            try
+            {
+                if (player == null || player.IsReplay) return;
+                if (player.Team != PlayerTeam.Blue && player.Team != PlayerTeam.Red) return;
+
+                ulong clientId = player.OwnerClientId;
+                string steamId = player.SteamId;
+
+                cachedPlayerStats[clientId] = (
+                    player.Username,
+                    player.Number,
+                    player.Team,
+                    player.Role,
+                    player.Goals,
+                    player.Assists,
+                    GetPlayerShotsOnGoal(player),
+                    steamId,
+                    GetPlayerPositionName(player)
+                );
+
+                int saves = player.Saves;
+                int shotsAgainst = saves + player.GoalsAgainst;
+                if (!string.IsNullOrEmpty(steamId) && shotsAgainst > 0)
+                {
+                    nativeGoalieStats[steamId] = (saves, shotsAgainst);
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugWarning($"[CustomScoreboard] Error caching player stats: {ex.Message}");
+            }
         }
 
         // ============================================
@@ -205,37 +218,15 @@ namespace CustomScoreboard.UI
         {
             try
             {
-                // Find the player by Steam ID
-                if (MonoBehaviourSingleton<PlayerManager>.Instance != null)
+                // Find the player by Steam ID (stored as a string on the player)
+                var player = GameAccess.PlayerBySteamId(steamId.ToString());
+                if (player != null)
                 {
-                    var players = MonoBehaviourSingleton<PlayerManager>.Instance.GetPlayers(false);
-                    
-                    // SteamId is stored as a string, so convert to compare
-                    string steamIdStr = steamId.ToString();
-                    var player = players.FirstOrDefault(p => p.SteamId.Value.ToString() == steamIdStr);
-                    
-                    if (player != null)
-                    {
-                        ulong clientId = player.OwnerClientId;
-                        playerShots[clientId] = shotCount;
-                        DebugLog($"[CustomScoreboard] Updated shots for {player.Username.Value} (clientId={clientId}): {shotCount} shots");
-                        
-                        // Cache player stats with position
-                        string positionName = GetPlayerPositionName(player);
-                        cachedPlayerStats[clientId] = (
-                            player.Username.Value.ToString(),
-                            player.Number.Value,
-                            player.Team,
-                            player.Role,
-                            player.Goals.Value,
-                            player.Assists.Value,
-                            shotCount,
-                            player.SteamId.Value.ToString(),
-                            positionName
-                        );
-                        
-                        DebugLog($"[CustomScoreboard] Updated shots for player {player.Username.Value} (ClientId: {clientId}): {shotCount}");
-                    }
+                    ulong clientId = player.OwnerClientId;
+                    playerShots[clientId] = shotCount;
+                    CachePlayerStats(player);
+
+                    DebugLog($"[CustomScoreboard] Updated shots for player {player.Username} (ClientId: {clientId}): {shotCount}");
                 }
             }
             catch (Exception e)
@@ -249,7 +240,10 @@ namespace CustomScoreboard.UI
             try
             {
                 string steamIdStr = steamId.ToString();
-                goalieSaveStats[steamIdStr] = (shots, saves);
+                lock (playerHits)
+                {
+                    goalieSaveStats[steamIdStr] = (saves, shots);
+                }
                 DebugLog($"[CustomScoreboard] Updated goalie saves for Steam ID {steamId}: {saves}/{shots}");
             }
             catch (Exception e)

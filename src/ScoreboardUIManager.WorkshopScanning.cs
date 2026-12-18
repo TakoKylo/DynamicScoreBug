@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using System.IO;
 
@@ -10,13 +11,27 @@ namespace CustomScoreboard.UI
         // workshop item, and any sub-folder of one that holds a ScoreboardPresets.json is a pack.
         // Its presets are appended to the in-memory list tagged with the pack name (they are never
         // written to the user's own presets file), and its logos are copied into the logo folder.
+        // A pack is a sub-folder of a workshop item. Items built for the game's per-version layout
+        // keep their content one level down, in B<number> folders, so those are looked into too.
+        private static List<string> GetPackFolders(string modFolder)
+        {
+            var result = new List<string>();
+            foreach (var sub in Directory.GetDirectories(modFolder))
+            {
+                result.Add(sub);
+                if (!ScoreboardPaths.IsVersionDir(sub)) continue;
+                try { result.AddRange(Directory.GetDirectories(sub)); }
+                catch { }
+            }
+            return result;
+        }
+
         private void ScanWorkshopForPresets()
         {
             try
             {
-                string modDllPath = System.Reflection.Assembly.GetExecutingAssembly().Location;
-                string thisModFolder = Path.GetDirectoryName(modDllPath);
-                string workshopContentFolder = Path.GetDirectoryName(thisModFolder);
+                string thisModFolder = ScoreboardPaths.ModRoot;
+                string workshopContentFolder = string.IsNullOrEmpty(thisModFolder) ? null : Path.GetDirectoryName(thisModFolder);
 
                 if (string.IsNullOrEmpty(workshopContentFolder) || !Directory.Exists(workshopContentFolder))
                 {
@@ -32,8 +47,9 @@ namespace CustomScoreboard.UI
                     // Skip our own mod folder
                     string modFolderName = Path.GetFileName(modFolder);
                     if (modFolderName == "3608332960") continue;
+                    if (string.Equals(Path.GetFullPath(modFolder), Path.GetFullPath(thisModFolder), StringComparison.OrdinalIgnoreCase)) continue;
 
-                    foreach (var packFolder in Directory.GetDirectories(modFolder))
+                    foreach (var packFolder in GetPackFolders(modFolder))
                     {
                         string packName = Path.GetFileName(packFolder);
                         string presetFile = Path.Combine(packFolder, "ScoreboardPresets.json");

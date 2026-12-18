@@ -10,9 +10,13 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
 {
     private GameObject _host;
     private Harmony _harmony;
+
+    // Typed subscriptions on the game's EventManager; disposed in OnDisable.
+    private EventListener _gameEvents;
     
-    // Static reference to host for callbacks
+    // Static references for the Harmony callbacks, which have no instance to reach them through
     private static GameObject _staticHost = null;
+    private static CustomScoreboard.UI.CustomBroadcastScoreboard _staticScoreboard = null;
     
     // Track if mod is enabled
     public static bool IsModEnabled { get; private set; } = false;
@@ -30,6 +34,8 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
 
             if (!isHeadless)
             {
+                _gameEvents = new EventListener();
+
                 _host = new GameObject("[Scoreboard Host]");
                 UnityEngine.Object.DontDestroyOnLoad(_host);
                 _staticHost = _host;
@@ -41,6 +47,7 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
                     Debug.LogError("[Scoreboard] Failed to add CustomBroadcastScoreboard component!");
                     return false;
                 }
+                _staticScoreboard = scoreboard;
                 Debug.Log("[Scoreboard] Custom broadcast scoreboard added.");
 
                 // Add scoreboard UI manager
@@ -64,8 +71,10 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
                 // Suppress native scorebug show calls while custom scoreboard is enabled.
                 PatchNativeScorebugSuppression();
 
-                // Register for star data from oomtm450_stats mod
+                // Register for star data from oomtm450_stats mod. Named-message handlers live on
+                // the network session, so they are registered again on every connection.
                 RegisterStarDataListener(scoreboard);
+                _gameEvents.Subscribe<ClientConnected>(_ => RegisterStarDataListener(scoreboard));
             }
 
             IsModEnabled = true;
@@ -75,10 +84,14 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
         catch (Exception e)
         {
             Debug.LogError("[Scoreboard] Failed to enable: " + e);
+            try { _gameEvents?.Dispose(); } catch { }
             try { _harmony?.UnpatchSelf(); } catch { }
             try { if (_host != null) UnityEngine.Object.Destroy(_host); } catch { }
+            _gameEvents = null;
             _harmony = null;
             _host = null;
+            _staticHost = null;
+            _staticScoreboard = null;
             return false;
         }
     }
@@ -101,10 +114,14 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
         }
         catch { }
 
+        try { _gameEvents?.Dispose(); } catch { }
         try { _harmony?.UnpatchSelf(); } catch { }
         try { if (_host != null) UnityEngine.Object.Destroy(_host); } catch { }
+        _gameEvents = null;
         _harmony = null;
         _host = null;
+        _staticHost = null;
+        _staticScoreboard = null;
         Debug.Log("[Scoreboard] Disabled.");
         return true;
     }
@@ -129,7 +146,7 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
     {
         try
         {
-            // B310 sends chat through ChatManager rather than UIChat.
+            // Outgoing chat goes through ChatManager.Client_SendChatMessage; a prefix there can swallow it.
             var method = AccessTools.Method(typeof(ChatManager), "Client_SendChatMessage", new[] { typeof(string), typeof(bool), typeof(bool) });
             
             if (method != null)
@@ -152,21 +169,14 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
     {
         try
         {
-            // Patch ChatManager.AddChatMessage for shootout/star/reset/shot-speed chat detection.
-            var chatMethod = AccessTools.Method(typeof(ChatManager), "AddChatMessage", new[] { typeof(ChatMessage) });
-            if (chatMethod != null)
-            {
-                _harmony.Patch(chatMethod, postfix: new HarmonyMethod(typeof(Scoreboard_ClientMod), nameof(Chat_MessageReceived_Postfix)));
-                Debug.Log("[Scoreboard] Patched ChatManager.AddChatMessage for message monitoring");
-            }
-            else
-            {
-                Debug.LogError("[Scoreboard] Could not find ChatManager.AddChatMessage method");
-            }
+            // The game announces every message added to the chat log (shootout, star, reset and
+            // shot-speed announcements are all detected from these).
+            _gameEvents.Subscribe<ChatMessageAdded>(message => HandleChatMessage(message.ChatMessage));
+            Debug.Log("[Scoreboard] Listening for chat messages");
         }
         catch (Exception e)
         {
-            Debug.LogError("[Scoreboard] Chat receive patch failed: " + e);
+            Debug.LogError("[Scoreboard] Chat receive hook failed: " + e);
         }
     }
 
@@ -195,13 +205,11 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
                             string steamId = parts[0];
 
                             // Get player name from Steam ID
-                            var playerManager = MonoBehaviourSingleton<PlayerManager>.Instance;
-                            if (playerManager != null)
                             {
-                                var player = playerManager.GetPlayerBySteamId(steamId);
+                                var player = CustomScoreboard.GameAccess.PlayerBySteamId(steamId);
                                 if (player != null)
                                 {
-                                    string playerName = player.Username.Value.ToString();
+                                    string playerName = player.Username;
                                     Debug.Log($"[Scoreboard] Star {starNumber} = {playerName} (Steam ID: {steamId})");
                                     
                                     // Set the star
@@ -300,7 +308,7 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
             }
             else
             {
-                Debug.LogWarning("[Scoreboard] CustomMessagingManager not available - stars will not be detected");
+                // Normal in the main menu: there is no network session yet. Registered again on connect.
             }
         }
         catch (Exception e)

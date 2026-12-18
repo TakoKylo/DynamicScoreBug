@@ -60,9 +60,8 @@ namespace CustomScoreboard.UI
                     }
                     else
                     {
-                        string dllDirectory = Path.GetDirectoryName(System.Reflection.Assembly.GetExecutingAssembly().Location);
-                        string defaultPresetsPath = Path.Combine(dllDirectory ?? "", "ScoreboardPresets.json");
-                        if (File.Exists(defaultPresetsPath))
+                        string defaultPresetsPath = ScoreboardPaths.FindShipped("ScoreboardPresets.json");
+                        if (defaultPresetsPath != null && File.Exists(defaultPresetsPath))
                         {
                             Directory.CreateDirectory(configDir);
                             try

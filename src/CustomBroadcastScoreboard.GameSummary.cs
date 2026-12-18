@@ -365,46 +365,23 @@ namespace CustomScoreboard.UI
         {
             var roster = new List<(string, int, int, int, int, ulong, PlayerRole, string)>();
 
-            if (MonoBehaviourSingleton<PlayerManager>.Instance != null)
+            foreach (var player in GameAccess.Players)
             {
-                var players = MonoBehaviourSingleton<PlayerManager>.Instance.GetPlayers(false);
-                foreach (var player in players)
-                {
-                    if (player.Team != team) continue;
+                if (player == null || player.Team != team) continue;
 
-                    ulong clientId = player.OwnerClientId;
-                    string steamId = player.SteamId.Value.ToString();
-                    int shots = 0;
-                    lock (playerHits)
-                    {
-                        if (playerSOG.TryGetValue(steamId, out int sogValue)) shots = sogValue;
-                        else if (playerShots.TryGetValue(clientId, out int shotsValue)) shots = shotsValue;
-                    }
+                ulong clientId = player.OwnerClientId;
+                CachePlayerStats(player);
 
-                    string positionName = GetPlayerPositionName(player);
-                    cachedPlayerStats[clientId] = (
-                        player.Username.Value.ToString(),
-                        player.Number.Value,
-                        player.Team,
-                        player.Role,
-                        player.Goals.Value,
-                        player.Assists.Value,
-                        shots,
-                        steamId,
-                        positionName
-                    );
-
-                    roster.Add((
-                        player.Username.Value.ToString(),
-                        player.Number.Value,
-                        player.Goals.Value,
-                        player.Assists.Value,
-                        shots,
-                        clientId,
-                        player.Role,
-                        steamId
-                    ));
-                }
+                roster.Add((
+                    player.Username,
+                    player.Number,
+                    player.Goals,
+                    player.Assists,
+                    GetPlayerShotsOnGoal(player),
+                    clientId,
+                    player.Role,
+                    player.SteamId
+                ));
             }
 
             // Disconnected players from cache
@@ -440,18 +417,17 @@ namespace CustomScoreboard.UI
 
         private string FormatGoalieLine(string steamId, int opponentShots, int opponentGoals)
         {
-            if (!string.IsNullOrEmpty(steamId) && goalieSaveStats.ContainsKey(steamId))
+            if (TryGetGoalieSaveStats(steamId, out int saves, out int shots))
             {
-                var (saves, shots) = goalieSaveStats[steamId];
                 float pct = shots > 0 ? (float)saves / shots : 0f;
                 return $"{saves}/{shots} SV · {pct.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)}";
             }
 
             if (opponentShots > 0)
             {
-                int saves = Math.Max(0, opponentShots - opponentGoals);
-                float pct = (float)saves / opponentShots;
-                return $"{saves}/{opponentShots} SV · {pct.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)}";
+                int estimatedSaves = Math.Max(0, opponentShots - opponentGoals);
+                float pct = (float)estimatedSaves / opponentShots;
+                return $"{estimatedSaves}/{opponentShots} SV · {pct.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture)}";
             }
 
             return "0/0 SV · .000";
