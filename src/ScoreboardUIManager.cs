@@ -44,12 +44,15 @@ namespace CustomScoreboard.UI
         private UITK.VisualElement _layer;
         private PUI.Window _window;
         private UITK.TabView _tabView;
-        private UITK.Tab _tabGeneral, _tabPresets, _tabAdvanced, _tabTests;
+        private UITK.Tab _tabGeneral, _tabStyles, _tabPresets, _tabAdvanced;
         private bool _syncingTab;
-        private UITK.VisualElement _generalContent, _presetsContent, _advancedContent, _testsContent;
+        private UITK.VisualElement _generalContent, _stylesContent, _presetsContent, _advancedContent;
         private UITK.TextField _searchField;
         private string _searchQuery = "";
         private UITK.Button _resetBtn;
+
+        /// <summary>The footer's PREVIEW toggle. See ScoreboardUIManager.PreviewPanel.cs.</summary>
+        private UITK.Button _previewBtn;
         private bool _resetArmed;
         private IVisualElementScheduledItem _resetDisarmTimer;
 
@@ -58,7 +61,7 @@ namespace CustomScoreboard.UI
         // backdrop too, and that one must not take the panel with it.
         private bool _backdropPressed;
 
-        private enum ScoreboardTab { General, Presets, Advanced, Tests }
+        private enum ScoreboardTab { General, Styles, Presets, Advanced }
         private ScoreboardTab _activeTab = ScoreboardTab.General;
 
         // Authoritative open/closed state, deliberately not derived from the element's display.
@@ -87,6 +90,7 @@ namespace CustomScoreboard.UI
         private void Start()
         {
             EnsureDefaultLogosExist();
+            EnsureShippedMemeClipsExist();
 
             _config = LoadScoreboardConfig();
             _presetsConfig = LoadPresetsConfig();
@@ -216,6 +220,63 @@ namespace CustomScoreboard.UI
             }
         }
 
+        /// <summary>
+        /// Copies any clip pack sitting next to the DLL into the folder meme mode reads from.
+        ///
+        /// Meme mode plays clips out of config/ModHub/Scoreboard/memeclips, and until now the
+        /// only way to fill that folder was to point tools/build-memeclips.ps1 straight at it.
+        /// The logos have always worked the other way round: they ship beside the DLL and are
+        /// copied in on first run, so building the mod installs them. Clips now do the same, so
+        /// a pack in the repo's memeclips folder is installed by building like everything else.
+        ///
+        /// The copy is one-way and never overwrites. A clip the player has deleted on purpose
+        /// stays deleted until the folder is cleared, which is the same rule the logos follow.
+        ///
+        /// Nothing ships in a release. The clips are cut from somebody else's video, so the
+        /// source folder is gitignored and is empty in a clean clone, and then this does nothing
+        /// at all.
+        /// </summary>
+        private void EnsureShippedMemeClipsExist()
+        {
+            try
+            {
+                string sourceClipsFolder = ScoreboardPaths.FindShipped("memeclips");
+                if (sourceClipsFolder == null || !Directory.Exists(sourceClipsFolder)) return;
+
+                string targetClipsFolder = ScoreboardPaths.MemeClipsDir;
+
+                // Do not create the folder for nothing: an empty source means there is no pack
+                // to install, and MemeClipPlayer is happy with a folder that is not there.
+                var clips = Directory.GetFiles(sourceClipsFolder, "*.webm");
+                if (clips.Length == 0) return;
+
+                // The clips folder and the shipped folder are the same folder when the mod is
+                // run straight out of its build directory with the config root pointing at it.
+                // Copying a file onto itself throws, so just stop.
+                if (string.Equals(Path.GetFullPath(sourceClipsFolder).TrimEnd(Path.DirectorySeparatorChar),
+                                  Path.GetFullPath(targetClipsFolder).TrimEnd(Path.DirectorySeparatorChar),
+                                  StringComparison.OrdinalIgnoreCase)) return;
+
+                Directory.CreateDirectory(targetClipsFolder);
+
+                int copiedCount = 0;
+                foreach (var clipFile in clips)
+                {
+                    string targetPath = Path.Combine(targetClipsFolder, Path.GetFileName(clipFile));
+                    if (File.Exists(targetPath)) continue;
+                    File.Copy(clipFile, targetPath, false);
+                    copiedCount++;
+                }
+
+                if (copiedCount > 0)
+                    Debug.Log("[Scoreboard] Copied " + copiedCount + " meme clips to " + targetClipsFolder);
+            }
+            catch (Exception e)
+            {
+                Debug.LogWarning("[Scoreboard] Failed to install the shipped meme clips: " + e.Message);
+            }
+        }
+
         public void SetScoreboardReference(CustomBroadcastScoreboard scoreboard)
         {
             _scoreboardReference = scoreboard;
@@ -262,6 +323,12 @@ namespace CustomScoreboard.UI
                     _layer.style.display = UITK.DisplayStyle.Flex;
                     _isUIVisible = true;
 
+                    // The panel opens with the preview away, however it was left last time: it is
+                    // a window the user asks for, and asking again is one click on the footer.
+                    _previewDismissed = false;
+                    _previewWaitingForSlot = false;
+                    SyncPreviewButton();
+
                     // The window sits where the main / pause menu's buttons are, so the menu is
                     // hidden while it is open, the same as PlayerQoL does.
                     SetGameMenusHidden(true);
@@ -292,7 +359,8 @@ namespace CustomScoreboard.UI
             CommitFocusedField();
             GameUI.CloseOpenDropdowns(_layer);
             GameUI.HideInfoTips(_layer);
-            CloseExportDialog();
+            CloseExportDialogAtOnce();
+            ClosePreviewAtOnce();
             DisarmReset();
             FlushDebounced();
 
@@ -317,6 +385,9 @@ namespace CustomScoreboard.UI
             if (!_isUIVisible) return false;
             if (GameUI.CloseOpenDropdowns(_layer)) return true;
             if (IsExportDialogOpen) { CloseExportDialog(); return true; }
+            // Escape closes the preview before it closes the panel, so the window nearest the
+            // front goes first, the same order the export window follows.
+            if (IsPreviewOpen) { DismissPreview(); return true; }
             HideUI();
             return true;
         }
@@ -352,17 +423,19 @@ namespace CustomScoreboard.UI
             FlushDebounced();
 
             GameUI.CloseOpenDropdowns(_layer);
-            CloseExportDialog();
+            CloseExportDialogAtOnce();
+            ClosePreviewAtOnce();
             if (_backdrop != null) _backdrop.RemoveFromHierarchy();
             if (_layer != null) _layer.RemoveFromHierarchy();
             _backdrop = null;
             _layer = null;
             _window = null;
             _tabView = null;
-            _tabGeneral = _tabPresets = _tabAdvanced = _tabTests = null;
-            _generalContent = _presetsContent = _advancedContent = _testsContent = null;
+            _tabGeneral = _tabStyles = _tabPresets = _tabAdvanced = null;
+            _generalContent = _stylesContent = _presetsContent = _advancedContent = null;
             _searchField = null;
             _resetBtn = null;
+            _previewBtn = null;
             _resetArmed = false;
             _debounced.Clear();
         }
@@ -520,43 +593,48 @@ namespace CustomScoreboard.UI
             Debounced("save", () => SaveScoreboardConfig(_config), 250);
         }
 
-        // For colours, borders, names: the scorebug is rebuilt, which is the heavy path, so it
-        // waits for the burst to end.
+        // For colours, borders, names: the scorebug is rebuilt, which is the heavy path.
+        //
+        // The rebuild runs on the spot and only the disk write waits, which is what the three
+        // helpers below have always done. Debouncing the rebuild as well meant a slider showed
+        // nothing at all until the drag stopped for 150ms - you set a border width or a team
+        // colour blind and then saw the result - and with the preview window open that is the one
+        // thing it is there to do. A rebuild is work, but it is work UI Toolkit does inside a
+        // frame; the disk write is the part worth batching.
         private void SaveAndRebuildScoreboard()
         {
-            Debounced("rebuild", () =>
-            {
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
-            }, 150);
+            if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI(_config);
+            RefreshPreview();
+            SaveConfigDebounced();
         }
 
         // For settings that only push into ToasterReskinLoader or hotswap logos.
         private void SaveAndApplyLight()
         {
-            Debounced("apply", () =>
-            {
-                SaveScoreboardConfig(_config);
-                if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
-            }, 150);
+            if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
+            RefreshPreview();
+            SaveConfigDebounced();
         }
 
         // Cheap live updates run immediately; only the disk write is debounced.
         private void SaveAndHotswapLogos()
         {
             if (_scoreboardReference != null) _scoreboardReference.HotswapLogos(_config);
+            RefreshPreview();
             SaveConfigDebounced();
         }
 
         private void SaveAndReposition()
         {
             if (_scoreboardReference != null) _scoreboardReference.UpdatePositionAndScale(_config);
+            RefreshPreview();
             SaveConfigDebounced();
         }
 
         private void SaveAndReopacity()
         {
             if (_scoreboardReference != null) _scoreboardReference.UpdateOpacity(_config);
+            RefreshPreview();
             SaveConfigDebounced();
         }
 
@@ -580,11 +658,12 @@ namespace CustomScoreboard.UI
                     bool pressedHere = _backdropPressed;
                     _backdropPressed = false;
 
-                    // Click outside to close, except on the Tests tab. There the scorebug is the
-                    // thing being watched, so a click aimed at the ice or at an animation must
-                    // not throw the panel away along with the tab and scroll position. The click
-                    // is still swallowed either way; Esc, the X and CLOSE remain the ways out.
-                    if (pressedHere && _activeTab != ScoreboardTab.Tests) HideUI();
+                    // Click outside to close, except on Advanced. The tests live at the foot of
+                    // that tab and the scorebug is the thing being watched while they run, so a
+                    // click aimed at the ice or at an animation must not throw the panel away
+                    // along with the tab and scroll position. The click is still swallowed either
+                    // way; Esc, the X and CLOSE remain the ways out.
+                    if (pressedHere && _activeTab != ScoreboardTab.Advanced) HideUI();
                 });
 
                 _layer = MakeFullScreen("Scorebug_Panel", UITK.PickingMode.Ignore);
@@ -625,23 +704,24 @@ namespace CustomScoreboard.UI
                 body.Add(_tabView);
 
                 _generalContent = new UITK.VisualElement();
+                _stylesContent = new UITK.VisualElement();
                 _presetsContent = new UITK.VisualElement();
                 _advancedContent = new UITK.VisualElement();
-                _testsContent = new UITK.VisualElement();
                 _tabGeneral = AddPanelTab("GENERAL", _generalContent);
+                _tabStyles = AddPanelTab("STYLES", _stylesContent);
                 _tabPresets = AddPanelTab("PRESETS", _presetsContent);
                 _tabAdvanced = AddPanelTab("ADVANCED", _advancedContent);
-                _tabTests = AddPanelTab("TESTS", _testsContent);
                 _tabView.activeTabChanged += OnTabViewChanged;
 
-                // Four tabs share the window, so give the labels a little more room than the
-                // theme's 16px side padding leaves.
-                foreach (var tab in new[] { _tabGeneral, _tabPresets, _tabAdvanced, _tabTests })
+                // Four tabs, one more than the panel was built for, and the theme's 16px of side
+                // padding each would crowd the strip. 2px rather than the old 4: GENERAL + STYLES
+                // + PRESETS + ADVANCED is 32 characters of header against the window's 768.
+                foreach (var tab in new[] { _tabGeneral, _tabStyles, _tabPresets, _tabAdvanced })
                 {
                     var header = tab.tabHeader;
                     if (header == null) continue;
-                    header.style.paddingLeft = 4;
-                    header.style.paddingRight = 4;
+                    header.style.paddingLeft = 2;
+                    header.style.paddingRight = 2;
                 }
 
                 // The window's footer: COFFEE? on the left, RESET / CLOSE on the right, as in
@@ -653,6 +733,12 @@ namespace CustomScoreboard.UI
                 var spacer = new UITK.VisualElement { pickingMode = UITK.PickingMode.Ignore };
                 spacer.style.flexGrow = 1;
                 footer.Add(spacer);
+
+                // The preview is opened from here and nowhere else. It used to slide out by itself
+                // the moment anything was adjusted, which takes half the screen from someone who
+                // only wanted to change a colour and made its own X meaningless.
+                _previewBtn = GameUI.Button("PREVIEW", TogglePreview);
+                footer.Add(_previewBtn);
 
                 _resetBtn = GameUI.Button("RESET TO DEFAULTS", OnResetClicked);
                 footer.Add(_resetBtn);
@@ -750,9 +836,9 @@ namespace CustomScoreboard.UI
             GameUI.CloseOpenDropdowns(_layer);
 
             if (_generalContent != null) _generalContent.Clear();
+            if (_stylesContent != null) _stylesContent.Clear();
             if (_presetsContent != null) _presetsContent.Clear();
             if (_advancedContent != null) _advancedContent.Clear();
-            if (_testsContent != null) _testsContent.Clear();
 
             SwitchToTab(_activeTab);
         }
@@ -768,9 +854,9 @@ namespace CustomScoreboard.UI
             switch (tab)
             {
                 case ScoreboardTab.General: BuildGeneralTab(container); break;
+                case ScoreboardTab.Styles: BuildStylesTab(container); break;
                 case ScoreboardTab.Presets: BuildPresetsTab(container); break;
                 case ScoreboardTab.Advanced: BuildAdvancedTab(container); break;
-                case ScoreboardTab.Tests: BuildTestsTab(container); break;
             }
             GameUI.SpaceSectionRows(container);
         }
@@ -780,9 +866,9 @@ namespace CustomScoreboard.UI
             switch (tab)
             {
                 case ScoreboardTab.General: return _generalContent;
+                case ScoreboardTab.Styles: return _stylesContent;
                 case ScoreboardTab.Presets: return _presetsContent;
                 case ScoreboardTab.Advanced: return _advancedContent;
-                case ScoreboardTab.Tests: return _testsContent;
                 default: return null;
             }
         }
@@ -792,9 +878,9 @@ namespace CustomScoreboard.UI
             switch (tab)
             {
                 case ScoreboardTab.General: return _tabGeneral;
+                case ScoreboardTab.Styles: return _tabStyles;
                 case ScoreboardTab.Presets: return _tabPresets;
                 case ScoreboardTab.Advanced: return _tabAdvanced;
-                case ScoreboardTab.Tests: return _tabTests;
                 default: return null;
             }
         }
@@ -822,9 +908,9 @@ namespace CustomScoreboard.UI
         {
             if (_syncingTab) return;
             if (next == _tabGeneral) SwitchToTab(ScoreboardTab.General);
+            else if (next == _tabStyles) SwitchToTab(ScoreboardTab.Styles);
             else if (next == _tabPresets) SwitchToTab(ScoreboardTab.Presets);
             else if (next == _tabAdvanced) SwitchToTab(ScoreboardTab.Advanced);
-            else if (next == _tabTests) SwitchToTab(ScoreboardTab.Tests);
         }
 
         // ========== RESET ==========
@@ -861,10 +947,13 @@ namespace CustomScoreboard.UI
         private void ResetToDefaults()
         {
             FlushDebounced();
-            _config = new ScoreboardConfig();
-            ScoreboardConfig.Migrate(_config);
+            // CreateDefault, not new + Migrate: the defaults are already written in the current
+            // terms, and running the migrations over them applied the v5 and v6 position
+            // corrections to numbers that had never needed them.
+            _config = ScoreboardConfig.CreateDefault();
             SaveScoreboardConfig(_config);
-            if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
+            if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI(_config);
+            RefreshPreview();
             RefreshUI();
         }
 

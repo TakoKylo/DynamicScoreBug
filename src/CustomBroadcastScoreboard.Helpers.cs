@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UIElements;
 using DG.Tweening;
@@ -63,16 +64,47 @@ namespace CustomScoreboard.UI
             return GameAccess.Root;
         }
         
+        /// <summary>
+        /// Resolved FieldInfos, so a name is looked up on a type once instead of per read.
+        ///
+        /// The stats capture reads thirteen private fields off the Stats mod, and each read used
+        /// to re-resolve the FieldInfo by name - plus one more inside UnwrapLockDictionary for
+        /// the dictionary behind each of them. Type.GetField walks the type's members and builds
+        /// a RuntimeFieldInfo for the result; none of that changes between calls, and the capture
+        /// runs every five seconds for the whole match.
+        ///
+        /// A miss is cached as null for the same reason: a stats mod that does not have a field
+        /// the mod looks for should cost one failed lookup, not one per capture.
+        /// </summary>
+        private static readonly Dictionary<(System.Type, string), System.Reflection.FieldInfo> _fieldCache
+            = new Dictionary<(System.Type, string), System.Reflection.FieldInfo>();
+
+        private static System.Reflection.FieldInfo CachedField(System.Type type, string fieldName,
+            System.Reflection.BindingFlags flags)
+        {
+            if (type == null || string.IsNullOrEmpty(fieldName)) return null;
+
+            var key = (type, fieldName);
+            System.Reflection.FieldInfo cached;
+            if (_fieldCache.TryGetValue(key, out cached)) return cached;
+
+            cached = type.GetField(fieldName, flags);
+            _fieldCache[key] = cached;
+            return cached;
+        }
+
         /// <summary>Helper to get a private static field via reflection</summary>
         private System.Reflection.FieldInfo GetPrivateStaticField(System.Type type, string fieldName)
         {
-            return type?.GetField(fieldName, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            return CachedField(type, fieldName,
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
         }
-        
+
         /// <summary>Helper to get a private instance field via reflection</summary>
         private System.Reflection.FieldInfo GetPrivateInstanceField(System.Type type, string fieldName)
         {
-            return type?.GetField(fieldName, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            return CachedField(type, fieldName,
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
         }
         
         /// <summary>Helper to set horizontal position with centering translate</summary>
@@ -97,10 +129,9 @@ namespace CustomScoreboard.UI
         {
             if (logo != null)
             {
-                element.style.backgroundImage = new StyleBackground(logo);
-                #pragma warning disable CS0618
-                element.style.unityBackgroundScaleMode = ScaleMode.ScaleToFit;
-                #pragma warning restore CS0618
+                // Same fit as every other logo, so the crest behind an animation cannot end up
+                // stretched when the other four do not - see ScorebugStyle.FitBackgroundImage.
+                UI.ScorebugStyle.FitBackgroundImage(element, logo);
                 element.style.unityBackgroundImageTintColor = tintColor;
             }
         }

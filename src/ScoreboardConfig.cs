@@ -40,6 +40,14 @@ namespace CustomScoreboard
         public static string ConfigPath => Path.Combine(ConfigDir, "CustomScoreboard.json");
         public static string PresetsPath => Path.Combine(ConfigDir, "ScoreboardPresets.json");
 
+        /// <summary>
+        /// Where meme mode's keyed clips live. Nothing ships here - the folder is made empty and
+        /// filled by tools/build-memeclips.ps1, which is the one-off that turns a green-screen
+        /// video into WebM files the mod can play. An empty folder is a perfectly good state: the
+        /// bounce runs on its own and the clip half quietly does nothing. See MemeClipPlayer.
+        /// </summary>
+        public static string MemeClipsDir => Path.Combine(ConfigDir, "memeclips");
+
         // ---- where the mod is installed ----
         //
         // The game loads a mod's DLL either from the mod folder itself or from a per-game-version
@@ -158,6 +166,7 @@ namespace CustomScoreboard
                 Directory.CreateDirectory(Path.Combine(_configDir, "scorebuglogos"));
                 Directory.CreateDirectory(Path.Combine(_configDir, "Stats"));
                 Directory.CreateDirectory(Path.Combine(_configDir, "PresetPacks"));
+                Directory.CreateDirectory(Path.Combine(_configDir, "memeclips"));
             }
             catch (Exception ex)
             {
@@ -202,19 +211,19 @@ namespace CustomScoreboard
     [Serializable]
     public class TeamPreset
     {
-        public string presetName = "PPHL Away";
+        public string presetName = "BLU";
         public string packName = ""; // Workshop pack name, empty for built-in presets
-        public string teamName = " Away";
+        public string teamName = "BLU";
         public string teamColorHex = "#FFFFFF";
         public string teamTextColorHex = "#00205b";
         public string borderColorHex = "#00205b";
         public string gradientLeftColorHex = "#FFFFFF";
         public string gradientRightColorHex = "#000000";
         public string logoFile = "leaguelogo.png";
-        public float logoWidth = 100f;
-        public float logoHeight = 100f;
-        public float logoOffsetX = 93f;
-        public float logoOffsetY = -37f;
+        public float logoWidth = UI.ScorebugStyle.RecommendedTeamLogoSize;
+        public float logoHeight = UI.ScorebugStyle.RecommendedTeamLogoSize;
+        public float logoOffsetX = 0f;
+        public float logoOffsetY = 0f;
         public string minimapPlayerColorHex = ""; // Legacy, no longer editable: ToasterReskinLoader tints minimap icons with the team colour itself.
         public string minimapNumberColorHex = ""; // If empty, uses teamTextColorHex
         public string trlPresetName = ""; // Optional: name of a ToasterReskinLoader preset to apply (to this side) when this team preset is applied. Empty = don't touch TRL.
@@ -231,17 +240,30 @@ namespace CustomScoreboard
         public string presetName = "Default";
         public string packName = ""; // Workshop pack name, empty for built-in presets
 
-        // Scoreboard positioning
-        public float scoreboardX = -300f;
-        public float scoreboardY = 35f;
-        public float scoreboardScale = 2.03f;
+        // The scorebug layout and the screen corner this preset was laid out for. A size preset is
+        // exactly the right place to carry "this is the Center Clock look, at this position and
+        // scale". A pack from before these keys existed loads as the classic bar at the top
+        // centre, which is what it was built for.
+        public string styleId = "classic";
+        public string scorebugAnchor = "TopCenter";
+
+        // Scoreboard positioning. X and Y are WHERE the scorebug sits, as a percentage of the
+        // screen - 0 against one edge, 50 centred, 100 against the other - not an offset from
+        // scorebugAnchor, which is only the preset the position was picked from. A pack written
+        // before format 6 did hold an offset, and is labelled with the shape it holds on load
+        // ("pixels" below format 5, "percent" at it), so the first reposition on the player's own
+        // display converts it without moving anything. See ScorebugAnchorLayout.
+        public string scorebugPositionUnits = UI.ScorebugAnchorLayout.Screen;
+        public float scoreboardX = 50f;
+        public float scoreboardY = 0f;
+        public float scoreboardScale = 1.5f;
 
         // League logo file, nudge and size. The logo is anchored to the centre of the league
         // logo section; the offsets move it from there (0,0 = centred).
         public string leagueLogoFile = "NHL.png";
         public float leagueLogoOffsetX = 0f;
         public float leagueLogoOffsetY = 0f;
-        public float leagueLogoWidth = 45f;
+        public float leagueLogoWidth = 50f;
         public float leagueLogoHeight = 50f;
 
         // Popup positioning
@@ -304,7 +326,7 @@ namespace CustomScoreboard
         public float gameSummaryOffsetY = 100f;
         public float gameSummarySlideDistance = 160f;
         public float gameSummaryWidth = 800f;
-        public float gameSummaryHeight = 300f;
+        public float gameSummaryHeight = ScoreboardConfig.DefaultGameSummaryHeight;
 
         public SizePreset Clone()
         {
@@ -319,8 +341,12 @@ namespace CustomScoreboard
         /// Bumped when the meaning of a stored field changes. 2 = league logo offsets are deltas
         /// from the anchored logo position (files without the key stored the old absolute
         /// position, which the parser zeroes so old packs keep rendering exactly as before).
+        /// 3 = size presets carry a scorebug style and screen anchor; a version-2 pack has
+        /// neither, and loads as the classic bar at the top centre, which is what it was made for.
+        /// 5 = a size preset's X and Y are a percentage of the screen rather than panel units.
+        /// 6 = they are the position itself rather than an offset from the anchor.
         /// </summary>
-        public const int CurrentFormatVersion = 2;
+        public const int CurrentFormatVersion = 8;
 
         public int formatVersion = CurrentFormatVersion;
         public List<TeamPreset> teamPresets = new List<TeamPreset>();
@@ -333,9 +359,19 @@ namespace CustomScoreboard
         /// <summary>
         /// Schema version of the on-disk file. Files written before the key existed load as 0 and
         /// run through <see cref="Migrate"/>. 2 = league logo offsets are deltas from the anchored
-        /// logo position rather than the pre-anchoring absolute coordinates.
+        /// logo position rather than the pre-anchoring absolute coordinates. 4 = the scorebug has
+        /// a style and a screen anchor, and enableCompactLayout became the stacked style.
+        /// 7 = scoreboardX/Y are a percentage of the screen rather than panel units. 8 = they are
+        /// the position itself rather than an offset from scorebugAnchor, which is now only a
+        /// set of preset positions the panel can write into them. 11 = meme mode exists; nothing
+        /// to convert, the keys simply appear. 12 = the two ToasterReskinLoader pushes became one
+        /// switch, so enableMinimapColors folds into syncTeamColorsToTRL.
         /// </summary>
-        public const int CurrentVersion = 3;
+        public const int CurrentVersion = 12;
+        // Zero on purpose, and only correct for a PARSED file: JsonUtility runs field
+        // initializers before it fills the object, so a config written before this key existed
+        // comes out as 0 and gets migrated. Build a config in code and you want CurrentVersion
+        // instead - see CreateDefault, which every "fresh config" path goes through.
         public int configVersion = 0;
 
         // Debug settings
@@ -345,21 +381,134 @@ namespace CustomScoreboard
         public bool enableCustomScoreboard = true;
         public bool enableAnimations = true; // Controls all popups and animations (goal, win, stat popups, etc)
         public bool enablePopups = true; // Controls all popup overlays (goal, game summary, etc)
-        // ToasterReskinLoader sync. Both default to OFF, deliberately: switching one on lets the
-        // scorebug overwrite settings inside ANOTHER mod's config, and there is no honest way to
-        // put the previous values back afterwards (see ToasterReskinLoaderColorSync's remarks for
-        // why every attempted restore could hand back values the user never chose). Overwriting a
-        // neighbouring mod's settings has to be asked for, not assumed.
-        public bool enableMinimapColors = false; // Overwrite TRL's minimap player-number colours with the scorebug's
-        public bool syncTeamColorsToTRL = false; // Overwrite TRL's team colours and team names, and switch its per-team colour flags on
+        // ToasterReskinLoader sync. ONE switch - syncTeamColorsToTRL - covering team colours, team
+        // names AND minimap number colours, because they are one decision: either the scorebug owns
+        // what ToasterReskinLoader draws, or it leaves it alone. Splitting them only ever produced
+        // a switch that did not govern everything the scorebug writes. Defaults to OFF,
+        // deliberately: switching it on lets the scorebug overwrite settings inside ANOTHER mod's
+        // config, and there is no honest way to put the previous values back afterwards (see
+        // ToasterReskinLoaderColorSync's remarks for why every attempted restore could hand back
+        // values the user never chose). Overwriting a neighbouring mod's settings has to be asked
+        // for, not assumed.
+        public bool syncTeamColorsToTRL = false; // Overwrite TRL's team colours, names and minimap numbers
+        // Legacy: the minimap push used to be a second switch. Nothing reads this past the v12
+        // migration, which folds it into syncTeamColorsToTRL - but the field has to stay, because
+        // JsonUtility can only hand that migration a value it has somewhere to park. Read
+        // syncTeamColorsToTRL instead; this one does not decide anything any more.
+        public bool enableMinimapColors = false;
+        // Superseded by styleId = "stacked", which is the layout this flag described and never
+        // implemented. Kept so older config files still load, and migrated in Migrate; nothing
+        // reads it any more, and nothing should start to.
         public bool enableCompactLayout = false; // Compact layout: teams stacked vertically, period/time on right, league logo on left
-        public float scoreboardX = -350f;
-        public float scoreboardY = 40f;
-        public float scoreboardScale = 1.68f;
+
+        // ---- scorebug style and placement ----
+        //
+        // styleId picks the layout (see ScorebugStyleRegistry); an id this build does not know
+        // falls back to classic rather than leaving the user with no scorebug. scorebugAnchor is
+        // one of the nine screen positions in ScorebugAnchorLayout, and X/Y offset the bug from
+        // whichever one is chosen.
+        public string styleId = "classic";
+        public string scorebugAnchor = "TopCenter";
+        // Forces popups out of the top of the scorebug instead of the bottom. Bottom anchors do
+        // this anyway (sliding down would take the popup off the screen); this is the override for
+        // anyone who wants it at the other anchors too.
+        public bool popupsSlideUp = false;
+
+        // Sends popups out of the SIDE of the scorebug instead of the top or bottom, on the styles
+        // tall enough to have a side worth using - Stacked and Hoops. Off everywhere else and off
+        // by default, so nothing moves on upgrade; each style decides which of its popups it has
+        // room for, through ScorebugStyle.ApplyPopupExits. Stacked sends everything out past its
+        // clock; Hoops gives the two stat popups an end of the slab each and leaves its cards, which
+        // are one card for both teams, going the way they always have.
+        public bool popupsExitSide = false;
+
+        // ---- meme mode ----
+        //
+        // The scorebug stops sitting where scoreboardX/Y put it and drifts around the screen like
+        // the DVD screensaver, bouncing off the edges. On a corner hit a keyed clip plays over the
+        // HUD. Entirely client-side and entirely cosmetic: nothing here is sent anywhere, and the
+        // scorebug keeps reading the same score it always did while it travels.
+        //
+        // The stored position is NOT overwritten while this runs - the driver holds its own X and
+        // Y and positions the bug directly, so switching meme mode off puts it back on the pixel
+        // it was parked on. See MemeMode.
+        public bool enableMemeMode = false;
+
+        /// <summary>
+        /// How fast the bug travels, in panel units a second. Converted per axis into a share of
+        /// the span it can travel along, so it moves at the same real speed horizontally and
+        /// vertically instead of crossing the wider axis quicker - see MemeMode.Tick.
+        /// </summary>
+        public float memeSpeed = 120f;
+
+        /// <summary>
+        /// Re-tint the scorebug a new random colour on every bounce, the way the screensaver does.
+        /// Off leaves it in the team colours it is configured with.
+        /// </summary>
+        public bool memeTintOnBounce = true;
+
+        /// <summary>
+        /// How close to a corner still counts as hitting one, in panel units. A true corner needs
+        /// both axes to turn on the same frame, which at any honest speed happens roughly never -
+        /// that is the whole joke, and it also means a strict reading would make the clips
+        /// unreachable. The bug counts a corner when the second axis turns while the first is
+        /// still within this much of its own end of the span. 0 is the purist setting: exact
+        /// corners only, and good luck.
+        /// </summary>
+        public float memeCornerTolerance = 40f;
+
+        /// <summary>
+        /// Play a keyed clip over the HUD on a corner hit. Off leaves the bounce running on its
+        /// own, which is the quiet version of the joke.
+        /// </summary>
+        public bool memeClipsOnCorner = true;
+
+        /// <summary>
+        /// Volume of the clip's own audio, 0 silent to 1 full. The clips are MLG airhorn material,
+        /// so this starts well short of full.
+        /// </summary>
+        public float memeClipVolume = 0.5f;
+
+        /// <summary>
+        /// How much of the screen's height a clip fills, 0.1 to 1. The clip keeps its aspect ratio
+        /// and is centred, so this is the whole of its size.
+        /// </summary>
+        public float memeClipScale = 1f;
+
+        /// <summary>
+        /// Seconds a clip is allowed to run before it is taken down, whatever its own length. The
+        /// clips are cut short already; this is the guard against a hand-added one that is not.
+        /// </summary>
+        public float memeClipMaxSeconds = 15f;
+
+        /// <summary>
+        /// Play a clip on a goal as well as on a corner hit. Off by default: a corner is rare
+        /// enough to stay funny, and a goal is not - this is the one that will wear out fastest,
+        /// so it is opt-in. Governed by enableMemeMode like everything else in the section.
+        /// </summary>
+        public bool memeClipsOnGoal = false;
+
+        /// <summary>
+        /// Hold the clips off while the puck is live, so they only play at a whistle. Off by
+        /// default: a clip covering the net at the wrong moment IS the joke, and anyone who wants
+        /// to actually see the game can switch this on.
+        /// </summary>
+        public bool memeClipsOnlyAtWhistle = false;
+
+        // Where the scorebug IS, as a percentage of the screen: X 0 flush left, 50 centred, 100
+        // flush right, and Y the same top to bottom. Not an offset from scorebugAnchor, which is
+        // now only a set of preset positions the panel writes into these two - see the header of
+        // ScorebugAnchorLayout. A config written before version 8 holds an anchor-relative offset
+        // and is marked as such until the first reposition on a laid-out panel can work out what
+        // position it was actually drawing at.
+        public string scorebugPositionUnits = UI.ScorebugAnchorLayout.Screen;
+        public float scoreboardX = 50f;
+        public float scoreboardY = 0f;
+        public float scoreboardScale = 1.5f;
         public float scoreboardOpacity = 1.0f; // Global opacity for all scoreboard sections (0-1, excludes text)
 
         // Currently selected size preset name
-        public string selectedSizePreset = "Normal PPHL";
+        public string selectedSizePreset = "Classic PPHL"; // the layout preset the config matches, by name
 
         // Team colors
         public string blueTeamColorHex = "#FFFFFF";
@@ -368,6 +517,23 @@ namespace CustomScoreboard
         // Team text colors (for names, scores, shots on scoreboard and goal animation)
         public string blueTeamTextColorHex = "#00205b";
         public string redTeamTextColorHex = "#FFFFFF";
+
+        // A thin outline around every piece of scorebug text, in the opposite tone to the text
+        // itself: light around dark glyphs, dark around light ones. It is there for the setups
+        // where the text colour and the fill under it land on the same tone - a navy name on a
+        // near-black card is unreadable without it - and it widens when it finds them close
+        // together. See ScorebugTextOutline for the rule, why it reads the text rather than the
+        // backdrop, and why an outline rather than the shadow this started as. On by default;
+        // off draws the flat text the mod drew before.
+        public bool textContrastOutline = true;
+
+        // How heavy that outline is drawn, as a multiplier on the width the rule picked for each
+        // label. 1 is the shipped weight and 0 draws no edge at all, which is the slider's own
+        // way of saying off. It scales the three tiers together rather than setting a flat
+        // pixel width, so a big score keeps a heavier edge than a small caption wherever the
+        // slider is left - a flat width would close up the counters of 8px type long before it
+        // was visible on a 32px number.
+        public float textOutlineThickness = 1f;
 
         // Legacy minimap player colours. ToasterReskinLoader colours minimap icons with the team
         // colour itself and has no separate field for these, so they are no longer shown in the
@@ -379,31 +545,52 @@ namespace CustomScoreboard
         public string blueMinimapNumberColorHex = "";
         public string redMinimapNumberColorHex = "";
 
-        // Team names
-        public string blueTeamName = " Away";
-        public string redTeamName = " Home";
+        // Team names. Short enough to abbreviate to themselves, so the bar reads the same on the
+        // classic layout, which writes them in full, and on the seven that write three letters.
+        public string blueTeamName = "BLU";
+        public string redTeamName = "RED";
+
+        // The font every piece of scorebug text is drawn in, by the name the OS knows it by.
+        // Empty is the game's own UI font, which is what the mod drew in before there was a
+        // choice, so a config from an older build looks exactly as it did. A name this machine
+        // has no font for falls back to the game font rather than to nothing - see
+        // UI.ScorebugFont. The config panel is not affected: it stays in the game's font.
+        public string scorebugFontName = "";
 
         // Logo settings
         public string leagueLogoFile = "PPHL.png";
         public string blueTeamLogoFile = "leaguelogo.png";
         public string redTeamLogoFile = "leaguelogo.png";
 
-        // Individual logo sizes
+        // Individual logo sizes. The panel drives width and height from one LOGO SIZE slider, so
+        // they are kept square; both fields stay because a hand-written config or an old preset
+        // pack can still set them apart, and a logo is drawn to fit its box either way.
         public float leagueLogoWidth = 50f;
-        public float leagueLogoHeight = 55f;
-        public float blueLogoWidth = 100f;
-        public float blueLogoHeight = 100f;
-        public float redLogoWidth = 100f;
-        public float redLogoHeight = 100f;
+        public float leagueLogoHeight = 50f;
+        public float blueLogoWidth = UI.ScorebugStyle.RecommendedTeamLogoSize;
+        public float blueLogoHeight = UI.ScorebugStyle.RecommendedTeamLogoSize;
+        public float redLogoWidth = UI.ScorebugStyle.RecommendedTeamLogoSize;
+        public float redLogoHeight = UI.ScorebugStyle.RecommendedTeamLogoSize;
 
-        // Logo positions (X and Y offsets). The league logo is anchored to the centre of its
-        // section; its offsets nudge it from there (0,0 = centred).
+        // Logo positions (X and Y offsets). Every logo is centred in the room its style gives it
+        // and these nudge it from there, so 0,0 means centred. Team logos used to be absolute on
+        // the classic bar, which is what the old 93, -37 default was: see the v10 block in
+        // Migrate, which converts those once.
         public float leagueLogoOffsetX = 0f;
         public float leagueLogoOffsetY = 0f;
-        public float blueLogoOffsetX = 93f;
-        public float blueLogoOffsetY = -37f;
-        public float redLogoOffsetX = 93f;
-        public float redLogoOffsetY = -37f;
+        public float blueLogoOffsetX = 0f;
+        public float blueLogoOffsetY = 0f;
+        public float redLogoOffsetX = 0f;
+        public float redLogoOffsetY = 0f;
+
+        // Off (the default, and how the mod has always drawn): a logo is clipped at the edge of
+        // the block it sits in, and a style with a small crest shrinks it to fit that crest. On:
+        // neither happens. The logo is drawn at exactly the size the sliders ask for and lifted
+        // out to sit over the whole scorebug, so a crest bigger than its block hangs off the bar
+        // instead of being cut square - see ScorebugStyle.PlaceTeamLogo, ScorebugMetrics.
+        // CustomBroadcastScoreboard.UnclipLogos. It says nothing about the league logo, which is
+        // an absolute overlay and so is neither clipped nor shrunk on any style.
+        public bool unclippedLogos = false;
 
         // Border settings
         public float borderWidth = 2f;
@@ -479,17 +666,34 @@ namespace CustomScoreboard
         public float gameSummaryOffsetY = 100f; // Distance below scoreboard
         public float gameSummarySlideDistance = 160f; // How far down game summary slides
         public float gameSummaryWidth = 800f; // Game summary width
-        public float gameSummaryHeight = 300f; // Game summary height (not used, content-based)
+        public float gameSummaryHeight = DefaultGameSummaryHeight; // Ceiling on the end-of-game panel
 
         // Production staff names for lineup display
         public string playByPlayName = "";
         public string colorCommentatorName = "";
-        public string producerName = "Amikiir, Dog, Bleh";
+        public string producerName = "Amikiir, Dog";
 
         // Default constructor with default values
         public ScoreboardConfig()
         {
             // All defaults are set above in field declarations
+        }
+
+        /// <summary>
+        /// A config at the shipped defaults, stamped at the current version so the migrations
+        /// leave it alone.
+        ///
+        /// Those migrations correct values written under older rules - v5 adds half the
+        /// scorebug's width to a centred X, v6 adjusts Y for the TopCenter pivot - and a config
+        /// built in code was never written under those rules, so applying them corrupts it.
+        /// RESET TO DEFAULTS did exactly that and handed back X 390, Y 26.06 instead of X 0,
+        /// Y 40. Any path that means "a brand new config" comes through here.
+        /// </summary>
+        public static ScoreboardConfig CreateDefault()
+        {
+            var c = new ScoreboardConfig();
+            c.configVersion = CurrentVersion;
+            return c;
         }
 
         /// <summary>
@@ -499,6 +703,7 @@ namespace CustomScoreboard
         public static bool Migrate(ScoreboardConfig c)
         {
             if (c == null || c.configVersion >= CurrentVersion) return false;
+
 
             if (c.configVersion < 2)
             {
@@ -529,9 +734,194 @@ namespace CustomScoreboard
                 c.syncTeamColorsToTRL = false;
             }
 
+            if (c.configVersion < 4)
+            {
+                // enableCompactLayout was declared with the comment "teams stacked vertically,
+                // period/time on right, league logo on left" and then read nowhere - a half-started
+                // version of the style system. Anyone who switched it on asked for exactly the
+                // Stacked style, so hand them that rather than leaving a second, dead way to pick
+                // a layout sitting in the file.
+                //
+                // No styleId check guards this: the key did not exist before version 4, so a file
+                // reaching here cannot have carried one, and the value sitting in the field is the
+                // class default rather than anything the user chose.
+                if (c.enableCompactLayout)
+                {
+                    c.styleId = "stacked";
+                    Debug.Log("[Scoreboard] enableCompactLayout was set, so the scorebug style is now "
+                        + "Stacked. Pick another under the STYLES tab.");
+                }
+
+                // Belt and braces for a hand-edited file with the keys present but blank: both
+                // have to come out as the layout and anchor the mod has always drawn.
+                if (string.IsNullOrEmpty(c.styleId)) c.styleId = "classic";
+                if (string.IsNullOrEmpty(c.scorebugAnchor)) c.scorebugAnchor = "TopCenter";
+            }
+
+            if (c.configVersion < 5)
+            {
+                // A centre anchor used to put the scorebug's LEFT EDGE on the centre line, so
+                // every config carries an X that is roughly minus half the bug's width purely to
+                // drag it back - the shipped default was -350 for a 780 wide bar, and anyone who
+                // set X to 0 found their scorebug hanging off the right of the screen. The anchor
+                // now centres the bug itself, so X means what it says.
+                //
+                // Half the bug's width is added back here, which leaves an existing scorebug on
+                // exactly the pixel it was on before. The width has to come from the style the
+                // config actually names, so this runs after the v4 block above has settled
+                // styleId. Only the centred axes move: an edge anchor measured from its edge then
+                // and measures from it now.
+                string anchor = UI.ScorebugAnchorLayout.Normalize(c.scorebugAnchor);
+                var metrics = UI.ScorebugMetrics.For(c);
+
+                bool centredX = !UI.ScorebugAnchorLayout.IsLeft(anchor) && !UI.ScorebugAnchorLayout.IsRight(anchor);
+                bool centredY = !UI.ScorebugAnchorLayout.IsTop(anchor) && !UI.ScorebugAnchorLayout.IsBottom(anchor);
+
+                if (centredX && metrics.Width > 0f) c.scoreboardX += metrics.Width / 2f;
+                if (centredY && metrics.Height > 0f) c.scoreboardY += metrics.Height / 2f;
+            }
+
+            if (c.configVersion < 6)
+            {
+                // Eight of the nine anchors scaled about the edge they are pinned to; TopCenter
+                // alone kept UI Toolkit's default centre pivot, so Y = 0 there did not mean "top
+                // edge against the top of the screen" the way X = 0 at Center means "dead
+                // centre". Every anchor pivots on its own edge now, and this puts the difference
+                // into Y so an existing TopCenter scorebug does not jump up the screen.
+                //
+                // Scaling about a pivot oy of the height leaves the visible top at
+                // top + oy * h * (1 - scale). Going from oy = 0.5 to oy = 0 therefore costs
+                // exactly half the height times (1 - scale), which is what is added back.
+                if (UI.ScorebugAnchorLayout.Normalize(c.scorebugAnchor) == "TopCenter")
+                {
+                    var metrics = UI.ScorebugMetrics.For(c);
+                    if (metrics.Height > 0f && c.scoreboardScale > 0f)
+                        c.scoreboardY += 0.5f * metrics.Height * (1f - c.scoreboardScale);
+                }
+            }
+
+            if (c.configVersion < 7)
+            {
+                // X and Y used to be panel units. The game's UI panel is the same height in units
+                // on every display but as many units WIDE as the aspect ratio gives it, so a
+                // stored X was a different share of the screen on a 16:9 display than on an
+                // ultrawide, and no number worked on both. They are a percentage of the screen
+                // now. The division needs the screen this player is actually on, which is unknown
+                // here - the config file is read long before the game's UI exists - so all this
+                // does is label the numbers; ScorebugAnchorLayout.TryConvertToAbsolute converts
+                // them on the first reposition after the panel has a size, and saves.
+                c.scorebugPositionUnits = UI.ScorebugAnchorLayout.Pixels;
+            }
+            else if (c.configVersion < 8)
+            {
+                // Version 7 held percentages, but they were still an OFFSET from scorebugAnchor
+                // rather than a position: the same Y meant "down from the top" at one anchor and
+                // "up from the bottom" at another. Naming the old shape explicitly rather than
+                // trusting the file's own marker, because a v7 file written before the key
+                // existed would have had the current value filled in by the field initializer.
+                c.scorebugPositionUnits = UI.ScorebugAnchorLayout.Percent;
+            }
+
+            if (c.configVersion < 9)
+            {
+                // gameSummaryHeight used to be dead - the end-of-game panel was as tall as its
+                // own content, which is how a full roster grew past the bottom of the screen and
+                // why the panel appeared whole instead of sliding out of the bug: the figure it
+                // travelled by had nothing to do with how tall it was. It is the panel's ceiling
+                // now, and the old 300 does not cover even the heading, the score and the three
+                // stars, so a file still carrying that default would have shed its whole roster.
+                // Only the untouched default moves; anyone who set their own number keeps it.
+                if (Mathf.Approximately(c.gameSummaryHeight, LegacyGameSummaryHeight))
+                    c.gameSummaryHeight = DefaultGameSummaryHeight;
+            }
+
+            if (c.configVersion < 10)
+            {
+                // Team logo offsets are a nudge from the centre of the room the style gives the
+                // logo, on every style. On the classic bar they used to be an absolute position
+                // from the team section's top-left corner, so the same pair of numbers now means
+                // somewhere else: the difference is exactly half the room left over around the
+                // logo. Subtracting it leaves the bar drawn pixel for pixel as it was.
+                //
+                // The sizes move too: the LOGO SIZE slider reads the same on every style now, and
+                // the classic bar doubles it, so the 100 this file holds becomes a 50 that still
+                // draws 100. The offsets are worked out from the drawn size, which has not
+                // changed, so the crest lands exactly where it did.
+                //
+                // Only a config that was actually on the classic bar is converted. Every other
+                // style has always read these as a nudge and drawn the slider's number as it
+                // stands, so its values are already right.
+                if (ConvertsLegacyClassicLogoOffsets(c.styleId))
+                {
+                    float scale = UI.ScorebugStyleRegistry.Classic.Metrics(c).TeamLogoScale;
+                    if (scale <= 0f) scale = 1f;
+
+                    c.blueLogoOffsetX -= (UI.ScorebugMetrics.TeamSectionWidth - c.blueLogoWidth) / 2f;
+                    c.blueLogoOffsetY -= (UI.ScorebugMetrics.SectionHeight - c.blueLogoHeight) / 2f;
+                    c.redLogoOffsetX -= (UI.ScorebugMetrics.TeamSectionWidth - c.redLogoWidth) / 2f;
+                    c.redLogoOffsetY -= (UI.ScorebugMetrics.SectionHeight - c.redLogoHeight) / 2f;
+
+                    c.blueLogoWidth /= scale;
+                    c.blueLogoHeight /= scale;
+                    c.redLogoWidth /= scale;
+                    c.redLogoHeight /= scale;
+                }
+            }
+
+            if (c.configVersion < 12)
+            {
+                // The two ToasterReskinLoader pushes are one switch now, and the merged switch
+                // follows syncTeamColorsToTRL - the one people actually chose. enableMinimapColors
+                // cannot be read as a decision: it defaulted to ON while being a silent no-op (see
+                // the v3 block above), and v3 then forced it OFF in every config that passed
+                // through. So a false there is a migration artefact, not consent withheld, and
+                // demanding a true before the merged switch may stay on would quietly stop the sync
+                // for everyone who had deliberately turned the colour push on. Which is why this
+                // block leaves syncTeamColorsToTRL exactly as it found it: it already IS the answer.
+                //
+                // The other direction does give something up. A config pushing minimap numbers and
+                // nothing else made a real post-v3 choice, and one switch cannot honour it without
+                // also overwriting the team colours and names that config deliberately left alone -
+                // the one thing this file will not assume (see the field's own remarks). So it goes
+                // off, loudly, and one click under General turns it back on.
+                if (c.enableMinimapColors && !c.syncTeamColorsToTRL)
+                {
+                    Debug.Log("[Scoreboard] The two ToasterReskinLoader sync switches are one switch now. This "
+                        + "config pushed minimap number colours only, and the single switch cannot do that "
+                        + "without also overwriting ToasterReskinLoader's team colours and names, so it is OFF. "
+                        + "Turn it back on under General, ToasterReskinLoader to push all three.");
+                }
+                // Kept in step so the file never says two different things, and so dropping back to
+                // an older build reads the same answer out of either key. Nothing reads it here on.
+                c.enableMinimapColors = c.syncTeamColorsToTRL;
+            }
+
             c.configVersion = CurrentVersion;
             return true;
         }
+
+        /// <summary>
+        /// Whether a style id names the classic bar, for the v10 logo-offset conversion. An empty
+        /// or unknown id counts: that is what the registry falls back to, so that is the bar the
+        /// numbers were drawn against. Shared with the preset reader, which converts stored team
+        /// presets the same way - see ScoreboardUIManager.PresetParsing.
+        /// </summary>
+        public static bool ConvertsLegacyClassicLogoOffsets(string styleId)
+        {
+            if (string.IsNullOrEmpty(styleId)) return true;
+            return string.Equals(styleId.Trim(), UI.ScorebugStyleRegistry.Classic.Id,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>The height the panel shipped with while the field did nothing.</summary>
+        public const float LegacyGameSummaryHeight = 300f;
+
+        /// <summary>
+        /// Room for the heading, the final score, the three stars and a full roster either side at
+        /// classic's type sizes, with nothing trimmed. Lower it and the panel sheds roster lines
+        /// from the bottom up rather than running off the screen.
+        /// </summary>
+        public const float DefaultGameSummaryHeight = 520f;
 
         public TeamPreset CreateBluePresetFromCurrent(string presetName)
         {
@@ -620,8 +1010,32 @@ namespace CustomScoreboard
             return preset;
         }
 
+        /// <summary>
+        /// Adopts a layout preset: the style, where the scorebug sits and how big it is, and the
+        /// league logo. Nothing else, though the file holds more.
+        ///
+        /// It used to write every one of a SizePreset's sixty-odd fields - every colour, section
+        /// width, popup offset and card size - which made applying one an all-or-nothing swap of
+        /// the whole look when all anyone wanted was "this layout, in this corner". The rest of
+        /// the fields are still written by <see cref="ToSizePreset"/> and still read back, so no
+        /// pack loses anything and a pack saved by an older build still loads; they simply are
+        /// not pushed into the config any more. Colours and sizes belong to the tabs that own
+        /// them, and to team presets.
+        ///
+        /// Applying one can change the layout, not just its numbers, so the caller has to take
+        /// the full rebuild path (RefreshScoreboardUI) rather than the light apply.
+        /// </summary>
         public void ApplySizePreset(SizePreset preset)
         {
+            if (!string.IsNullOrEmpty(preset.styleId)) styleId = preset.styleId;
+            if (!string.IsNullOrEmpty(preset.scorebugAnchor)) scorebugAnchor = preset.scorebugAnchor;
+            // The shape of the numbers travels with the numbers: a pack older than format 6 holds
+            // an offset from its anchor, and adopting it has to leave the config saying so, or
+            // the offset would be read as a position and the scorebug would land somewhere nobody
+            // asked for. A pack with nothing to say is read as the current shape.
+            scorebugPositionUnits = string.IsNullOrEmpty(preset.scorebugPositionUnits)
+                ? UI.ScorebugAnchorLayout.Screen
+                : preset.scorebugPositionUnits;
             scoreboardX = preset.scoreboardX;
             scoreboardY = preset.scoreboardY;
             scoreboardScale = preset.scoreboardScale;
@@ -630,51 +1044,22 @@ namespace CustomScoreboard
             leagueLogoOffsetY = preset.leagueLogoOffsetY;
             leagueLogoWidth = preset.leagueLogoWidth;
             leagueLogoHeight = preset.leagueLogoHeight;
-            lineupPopupOffsetY = preset.lineupPopupOffsetY;
-            lineupPopupOffsetX = preset.lineupPopupOffsetX;
-            blueStatPopupOffsetX = preset.blueStatPopupOffsetX;
-            redStatPopupOffsetX = preset.redStatPopupOffsetX;
-            statPopupOffsetY = preset.statPopupOffsetY;
-            scoringSummaryX = preset.scoringSummaryX;
-            scoringSummaryY = preset.scoringSummaryY;
-            scoringSummaryScale = preset.scoringSummaryScale;
-            periodSummaryX = preset.periodSummaryX;
-            periodSummaryY = preset.periodSummaryY;
-            periodSummaryScale = preset.periodSummaryScale;
-            goalOverlayOffsetX = preset.goalOverlayOffsetX;
-            goalOverlayWidth = preset.goalOverlayWidth;
-            goalOverlayHeight = preset.goalOverlayHeight;
-            animationLogoWidth = preset.animationLogoWidth;
-            animationLogoHeight = preset.animationLogoHeight;
-            leagueLogoSectionWidth = preset.leagueLogoSectionWidth;
-            leagueLogoSectionColorHex = preset.leagueLogoSectionColorHex;
-            leagueLogoSectionBorderColorHex = preset.leagueLogoSectionBorderColorHex;
-            periodBoxWidth = preset.periodBoxWidth;
-            periodBoxColorHex = preset.periodBoxColorHex;
-            periodBoxBorderColorHex = preset.periodBoxBorderColorHex;
-            periodTextColorHex = preset.periodTextColorHex;
-            timeBoxWidth = preset.timeBoxWidth;
-            timeBoxColorHex = preset.timeBoxColorHex;
-            timeBoxBorderColorHex = preset.timeBoxBorderColorHex;
-            timeTextColorHex = preset.timeTextColorHex;
-            statPopupSlideDistance = preset.statPopupSlideDistance;
-            lineupPopupSlideDistance = preset.lineupPopupSlideDistance;
-            scoringSummarySlideDistance = preset.scoringSummarySlideDistance;
-            periodSummarySlideDistance = preset.periodSummarySlideDistance;
-            statPopupWidth = preset.statPopupWidth;
-            statPopupHeight = preset.statPopupHeight;
-            lineupPopupWidth = preset.lineupPopupWidth;
-            lineupPopupHeight = preset.lineupPopupHeight;
-            scoringSummaryWidth = preset.scoringSummaryWidth;
-            scoringSummaryHeight = preset.scoringSummaryHeight;
-            periodSummaryWidth = preset.periodSummaryWidth;
-            periodSummaryHeight = preset.periodSummaryHeight;
-            gameSummaryOffsetX = preset.gameSummaryOffsetX;
-            gameSummaryOffsetY = preset.gameSummaryOffsetY;
-            gameSummarySlideDistance = preset.gameSummarySlideDistance;
-            gameSummaryWidth = preset.gameSummaryWidth;
-            gameSummaryHeight = preset.gameSummaryHeight;
             selectedSizePreset = preset.presetName;
+        }
+
+        /// <summary>
+        /// Takes the three section widths off a preset as well, for the two places that measure
+        /// how wide a preset's scorebug would be: the pre-format-4 and pre-v8 position
+        /// conversions, which divide by that width. They are not part of adopting a preset - see
+        /// <see cref="ApplySizePreset"/> - but a probe that ignored them would measure the
+        /// default bar rather than the preset's and convert by the wrong number.
+        /// </summary>
+        public void ApplySizePresetForMeasurement(SizePreset preset)
+        {
+            ApplySizePreset(preset);
+            leagueLogoSectionWidth = preset.leagueLogoSectionWidth;
+            periodBoxWidth = preset.periodBoxWidth;
+            timeBoxWidth = preset.timeBoxWidth;
         }
 
         public SizePreset ToSizePreset()
@@ -682,6 +1067,9 @@ namespace CustomScoreboard
             return new SizePreset
             {
                 presetName = "Current Settings",
+                styleId = styleId,
+                scorebugAnchor = scorebugAnchor,
+                scorebugPositionUnits = scorebugPositionUnits,
                 scoreboardX = scoreboardX,
                 scoreboardY = scoreboardY,
                 scoreboardScale = scoreboardScale,
@@ -767,7 +1155,7 @@ namespace CustomScoreboard
             }
 
             bool isNew = cfg == null;
-            if (cfg == null) cfg = new ScoreboardConfig();
+            if (cfg == null) cfg = ScoreboardConfig.CreateDefault();
 
             bool migrated = ScoreboardConfig.Migrate(cfg);
 

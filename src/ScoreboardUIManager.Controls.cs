@@ -66,6 +66,18 @@ namespace CustomScoreboard.UI
         private UITK.VisualElement MakeToggleRow(string title, string description, bool value, Action<bool> onChange, bool enabled = true)
         {
             UITK.Toggle toggle;
+            return MakeToggleRow(title, description, value, onChange, out toggle, enabled);
+        }
+
+        /// <summary>
+        /// The same row, handing back the checkbox itself, for the few settings something else in
+        /// the panel can switch. Write to it with SetValueWithoutNotify and do the save by hand:
+        /// assigning value fires the change callback, so the row would run the very handler the
+        /// caller has just finished running.
+        /// </summary>
+        private UITK.VisualElement MakeToggleRow(string title, string description, bool value,
+            Action<bool> onChange, out UITK.Toggle toggle, bool enabled = true)
+        {
             var row = GameUI.ToggleInput(title, value, onChange, out toggle);
             GameUI.AddInfoTip(row, description);
             MarkSearchable(row, title, description);
@@ -75,21 +87,25 @@ namespace CustomScoreboard.UI
 
         /// <summary>
         /// The game's slider with its number field. The slider updates live; a typed value is
-        /// clamped to the range.
+        /// clamped to the range. Pass enabled:false for a setting the active scorebug style has
+        /// no part for: the row takes the theme's disabled look and keeps its stored value, so
+        /// switching back to a style that uses it brings the number back untouched.
         /// </summary>
         private UITK.VisualElement MakeSliderRow(string title, string description, float value, float min, float max,
-            Action<float> onChange, string format = "0.##")
+            Action<float> onChange, string format = "0.##", bool enabled = true)
         {
             UITK.Slider slider;
             var row = GameUI.SliderInput(title, min, max, value, DecimalsOf(format), onChange, out slider);
             GameUI.AddInfoTip(row, description);
             MarkSearchable(row, title, description);
+            if (!enabled) row.SetEnabled(false);
             return row;
         }
 
         /// <summary>A free-text field (team names, production staff). Commits on focus loss or
         /// Enter, and only when the text actually changed.</summary>
-        private UITK.VisualElement MakeTextRow(string title, string description, string value, Action<string> onCommit)
+        private UITK.VisualElement MakeTextRow(string title, string description, string value, Action<string> onCommit,
+            bool enabled = true)
         {
             string last = value ?? "";
             UITK.TextField field;
@@ -101,11 +117,13 @@ namespace CustomScoreboard.UI
             }, out field, null, true);
             GameUI.AddInfoTip(row, description);
             MarkSearchable(row, title, description);
+            if (!enabled) row.SetEnabled(false);
             return row;
         }
 
         /// <summary>The game's dropdown row.</summary>
-        private UITK.VisualElement MakePickerRow(string title, string description, List<string> choices, string current, Action<string> onChange)
+        private UITK.VisualElement MakePickerRow(string title, string description, List<string> choices, string current,
+            Action<string> onChange, bool enabled = true)
         {
             var opts = choices ?? new List<string>();
 
@@ -125,7 +143,21 @@ namespace CustomScoreboard.UI
             var row = GameUI.DropdownInput(title, opts, shown, onChange, out dropdown);
             GameUI.AddInfoTip(row, description);
             MarkSearchable(row, title, description, current);
+            if (!enabled) row.SetEnabled(false);
             return row;
+        }
+
+        /// <summary>
+        /// A line of explanatory text that behaves as a row: it is tagged for SEARCH, so a setting
+        /// that has moved to another tab can still be found by its old name and point at where it
+        /// went, rather than returning nothing.
+        /// </summary>
+        private static UITK.VisualElement MakeNoteRow(string text, string searchTerms)
+        {
+            var note = GameUI.Note(text);
+            note.style.marginTop = 0;
+            MarkSearchable(note, text, searchTerms);
+            return note;
         }
 
         /// <summary>
@@ -155,7 +187,8 @@ namespace CustomScoreboard.UI
         /// With allowEmpty the field may be cleared to mean "no override" (the minimap number
         /// colours fall back to the team text colour); the swatch then shows the bare plate.
         /// </summary>
-        private UITK.VisualElement MakeColorRow(string title, string description, string currentHex, Action<string> onChanged, bool allowEmpty = false)
+        private UITK.VisualElement MakeColorRow(string title, string description, string currentHex,
+            Action<string> onChanged, bool allowEmpty = false, bool enabled = true)
         {
             bool isEmpty = allowEmpty && string.IsNullOrWhiteSpace(currentHex);
             Color startColor = isEmpty ? Color.white : ParseHexOrWhite(currentHex);
@@ -263,6 +296,11 @@ namespace CustomScoreboard.UI
             // Paint the initial swatch without reporting a change, so merely opening the panel
             // does not rewrite the config file.
             swatchFill.style.backgroundColor = isEmpty ? Color.clear : new Color(startColor.r, startColor.g, startColor.b, 1f);
+
+            // Disabled covers the whole row including the PICK button and the picker under it, so
+            // a colour the active style never draws cannot be edited by mistake. The stored hex is
+            // untouched and comes back with the style that uses it.
+            if (!enabled) container.SetEnabled(false);
 
             return container;
         }

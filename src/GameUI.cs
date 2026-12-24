@@ -23,6 +23,51 @@ namespace CustomScoreboard.UI
 {
     internal static class GameUI
     {
+        // ---------------- the panel's font ----------------
+
+        /// <summary>
+        /// The font the game draws its own UI in, for the elements the scorebug builds by hand
+        /// rather than from a game control. Falls back to Arial, which is what every caller did
+        /// separately before this was one method: the lookup was written out three times - twice
+        /// in the scorebug, once more for the preview - and a fallback written three times is one
+        /// that differs in two of them sooner or later.
+        /// </summary>
+        public static UnityEngine.Font PanelFont()
+        {
+            try
+            {
+                var panelSettings = GameAccess.PanelSettings;
+                if (panelSettings != null && panelSettings.textSettings != null)
+                {
+                    var fontAsset = panelSettings.textSettings.defaultFontAsset;
+                    if (fontAsset != null && fontAsset.sourceFontFile != null)
+                        return fontAsset.sourceFontFile;
+                }
+            }
+            catch { }
+
+            return UnityEngine.Font.CreateDynamicFontFromOSFont("Arial", 14);
+        }
+
+        /// <summary>
+        /// The same font as a TextCore asset: what UI Toolkit actually paints text with in Unity
+        /// 6, and what style.unityFontDefinition takes. PanelFont above hands back the legacy
+        /// Font inside this asset, which is all the old UI system needed; a label drawn in a font
+        /// the panel does not already have needs the asset itself - see UI.ScorebugFont.
+        /// Null when the panel has no text settings, in which case callers fall back to the Font.
+        /// </summary>
+        public static UnityEngine.TextCore.Text.FontAsset PanelFontAsset()
+        {
+            try
+            {
+                var panelSettings = GameAccess.PanelSettings;
+                if (panelSettings != null && panelSettings.textSettings != null)
+                    return panelSettings.textSettings.defaultFontAsset;
+            }
+            catch { }
+            return null;
+        }
+
         // ---------------- buttons ----------------
 
         // The UniversalButton template the game's context menu builds its items from.
@@ -158,7 +203,8 @@ namespace CustomScoreboard.UI
 
         // ---------------- tables (the game's Table, as in MATCH HISTORY) ----------------
 
-        public static PUI.TableColumn Column(string name, string title, float width = 0f, float grow = 0f, bool fit = false)
+        public static PUI.TableColumn Column(string name, string title, float width = 0f, float grow = 0f,
+                                             bool fit = false, float minWidth = 0f)
         {
             var column = new PUI.TableColumn { name = name };
             column.Title = title ?? "";
@@ -171,6 +217,16 @@ namespace CustomScoreboard.UI
                 column.style.flexBasis = 0;
             }
             if (fit) column.Fit = true;
+
+            // A floor under a growing column, so a column that only ever gets what the rigid
+            // columns leave over cannot be squeezed down to nothing. Set last: TableColumn's
+            // Width, Grow and Fit setters each re-run ApplyLayout, which writes minWidth itself.
+            // Kept on the column as well, because AddRow has to put the same floor on each cell.
+            if (minWidth > 0f)
+            {
+                column.style.minWidth = minWidth;
+                column.userData = minWidth;
+            }
             return column;
         }
 
@@ -198,6 +254,8 @@ namespace CustomScoreboard.UI
                 cell.style.alignItems = Align.Center;
                 columns[i].ApplyLayout(cell);
                 if (columns[i].Grow > 0f) cell.style.flexBasis = 0;   // same as the header (see Column)
+                // ApplyLayout has just written minWidth, so the column's floor goes on after it.
+                if (columns[i].userData is float columnMin && columnMin > 0f) cell.style.minWidth = columnMin;
                 if (i < contents.Length && contents[i] != null) cell.Add(contents[i]);
                 row.Add(cell);
             }
@@ -219,6 +277,8 @@ namespace CustomScoreboard.UI
         // own slider, checkbox, text field and dropdown. Look classes the theme knows, set on the
         // outer element: "small" narrow input, "full" input fills the row (no label), "bare" no
         // panel background or padding (for rows that already sit on a panel, like table cells).
+        // "boxed" is ours: the theme's own input box, kept, with only the row plate around it
+        // taken off - a table cell's field then looks like the one on a SETTINGS row.
 
         /// <summary>The game's slider with its number field. decimals &lt; 0 leaves the value unrounded.</summary>
         public static UITK.VisualElement SliderInput(string label, float low, float high, float value, int decimals,
@@ -288,8 +348,222 @@ namespace CustomScoreboard.UI
             }
             if (onChange != null) f.RegisterValueChangedCallback(evt => { if (evt.target == f) onChange(evt.newValue ?? ""); });
             input.Add(f);
+            FitTextField(holder, input, f, looks);
             field = f;
             return holder;
+        }
+
+        /// <summary>
+        /// Makes a text field one surface that fills the room it is given.
+        ///
+        /// The game's theme draws a settings row as a panel with an input box sitting on it, which
+        /// is right when there is a label beside the box and wrong in a table cell, where the row
+        /// is already a panel: there the backgrounds showed as a box inside a box inside the row,
+        /// each a shade apart - 64, then 45, then 34. "bare" asks for no box at all: every level
+        /// of the field is cleared, so the name sits straight on the row the way the other cells'
+        /// text does, and the field paints a faint fill only while it has focus, so you can still
+        /// see which one you are typing in.
+        ///
+        /// Cleared outright rather than measured first. An earlier version read the laid-out
+        /// chain and kept the outermost fill, which depended on the theme having resolved before
+        /// the field's first GeometryChangedEvent; when it had not, every level read as
+        /// transparent, nothing was cleared, and the box-in-a-box survived. Inline styles beat
+        /// the theme's whatever the order, so there is nothing left to time.
+        ///
+        /// "boxed" keeps the theme's input box instead of replacing it. A settings row is a plate
+        /// with the box sitting on it, and only the plate is wrong in a table cell, where the row
+        /// is the plate: so the holder and the input wrapper are stripped and the field is left
+        /// exactly as the theme paints it. The field in the cell is then the same box as the one
+        /// on a SETTINGS row - same fill, same inset, same height - rather than a flat stand-in
+        /// of ours that has to be kept looking like it.
+        ///
+        /// The same theme sizes that box for a settings row - a fixed width with a label's worth
+        /// of room beside it - and it kept that width in a table cell that was three times wider,
+        /// so a preset name longer than the box was cut off mid-word with empty cell to its right.
+        /// "full" says the field is the whole cell, so every level of the field is stretched: the
+        /// holder, the input wrapper, the field, and the editable box inside it.
+        /// </summary>
+        private static void FitTextField(UITK.VisualElement holder, UITK.VisualElement input,
+                                         UITK.TextField field, string[] looks)
+        {
+            bool bare = Has(looks, "bare");
+            bool boxed = !bare && Has(looks, "boxed");
+            bool full = Has(looks, "full");
+            if (!bare && !boxed && !full) return;
+
+            // Named by UI Toolkit itself; it is the element that carries the editable text.
+            var box = field.Q(className: "unity-base-field__input")
+                      ?? field.Q("unity-text-input");
+
+            if (bare)
+            {
+                // One surface carries the field: the editable box when UI Toolkit gives us one,
+                // the field itself when the query misses. Everything below paints and pads that
+                // single element, so the fill and the inset can never land on different ones.
+                UITK.VisualElement surface = box ?? (UITK.VisualElement)field;
+
+                MakeBare(field, surface, holder, input, field, box);
+
+                // The panel that came off was also the text's left margin: the theme insets the
+                // text with the nine-sliced background rather than with padding, so stripping the
+                // background left the first letter hard against the edge of the cell. The inset
+                // goes back as real padding, on the surface that is painted, so the gap either
+                // side of the text belongs to the field and not to the row behind it - and the
+                // caret and the selection highlight are inset with it.
+                surface.style.paddingLeft = 8;
+                surface.style.paddingRight = 8;
+                surface.style.borderTopLeftRadius = 3;
+                surface.style.borderTopRightRadius = 3;
+                surface.style.borderBottomLeftRadius = 3;
+                surface.style.borderBottomRightRadius = 3;
+            }
+
+            if (boxed)
+            {
+                // Only the two wrappers. The field and the editable box keep the theme's paint
+                // between them, which together are the box you see on a SETTINGS row; the plate
+                // they sat on is the one thing a table row already provides.
+                Unpaint(holder);
+                Unpaint(input);
+                Collapse(holder);
+                Collapse(input);
+
+                // The theme sizes that box for a SETTINGS row, where it is the tallest thing on
+                // the line and sets the row's height by itself. A table row is shorter - every
+                // other control on it, the buttons and the colour chip, is RowControlHeight - so
+                // the box left at its own size stood taller than the row around it and taller
+                // than the same field one tab over. Its height is the row's here; the left and
+                // right inset is the theme's, since that is the text's margin inside the box.
+                //
+                // Every level of the field is held to that height, not just the painted one. The
+                // theme spreads a settings row's vertical room across the chain - some of it the
+                // wrapper's padding, some the field's own minimum - so clamping one level only
+                // moves the slack into the next one up and the row stays tall. Four heights and
+                // no minimums leave nothing to be tall with.
+                foreach (var level in new[] { holder, input, (UITK.VisualElement)field, box })
+                {
+                    if (level == null) continue;
+                    CollapseVertical(level);
+                    level.style.minHeight = 0;
+                    level.style.maxHeight = RowControlHeight;
+                    level.style.height = RowControlHeight;
+                }
+
+                // With the room above and below the text taken away, the line itself has to be
+                // what is centred in the box, or it sits against the top edge.
+                field.style.unityTextAlign = TextAnchor.MiddleLeft;
+            }
+
+            if (full)
+            {
+                Stretch(holder);
+                Stretch(input);
+                Stretch(field);
+                if (box != null) Stretch(box);
+            }
+        }
+
+        private static bool Has(string[] looks, string look)
+        {
+            if (looks == null) return false;
+            for (int i = 0; i < looks.Length; i++) if (looks[i] == look) return true;
+            return false;
+        }
+
+        /// <summary>The recessed plate a bare text field is drawn on, and the same plate in focus.</summary>
+        private static readonly UnityEngine.Color BareFieldRest = new UnityEngine.Color(0f, 0f, 0f, 0.25f);
+        private static readonly UnityEngine.Color BareFieldFocus = new UnityEngine.Color(1f, 1f, 1f, 0.10f);
+
+        /// <summary>
+        /// Clears every painted surface of a text field, then paints one of them back: a single
+        /// recessed plate, darker in focus's absence than the row it sits on and brightening when
+        /// you type into it.
+        ///
+        /// A text field is four elements deep - holder, input wrapper, TextField, editable box -
+        /// and the theme fills more than one of them. On a settings row the outer fill reads as
+        /// the row and you never notice; in a table cell the row is already a panel, so each
+        /// extra fill reads as another box inside the last one, which is exactly what it is. But
+        /// stripping all four leaves text lying on the row with nothing to say it can be typed
+        /// into, and the padding that keeps the first letter off the edge then belongs to the row
+        /// rather than to the field. One plate on <paramref name="surface"/> settles both: the
+        /// field is visibly a field, and the inset either side of the text is its own colour.
+        /// </summary>
+        private static void MakeBare(UITK.TextField field, UITK.VisualElement surface,
+                                     params UITK.VisualElement[] chain)
+        {
+            if (chain != null)
+                for (int i = 0; i < chain.Length; i++) Unpaint(chain[i]);
+
+            if (surface == null) surface = field;
+            if (surface == null) return;
+
+            surface.style.backgroundColor = BareFieldRest;
+            if (field == null) return;
+
+            field.RegisterCallback<UITK.FocusInEvent>(_ =>
+                surface.style.backgroundColor = BareFieldFocus);
+            field.RegisterCallback<UITK.FocusOutEvent>(_ =>
+                surface.style.backgroundColor = BareFieldRest);
+        }
+
+        /// <summary>
+        /// How tall a control that shares a table row is: the colour chip is this, and so is the
+        /// game's small button the rows' REMOVE / LEFT / RIGHT are made of. A boxed text field
+        /// takes it too, so one row's controls line up and the row is no taller for having a
+        /// field on it.
+        /// </summary>
+        private const float RowControlHeight = 28f;
+
+        /// <summary>Takes the padding and the margin off one element, all four sides.</summary>
+        private static void Collapse(UITK.VisualElement element)
+        {
+            if (element == null) return;
+            element.style.paddingLeft = 0;
+            element.style.paddingRight = 0;
+            CollapseVertical(element);
+            element.style.marginLeft = 0;
+            element.style.marginRight = 0;
+        }
+
+        /// <summary>Takes the padding and the margin off the top and bottom of one element, so
+        /// its height is its content's and nothing else.</summary>
+        private static void CollapseVertical(UITK.VisualElement element)
+        {
+            if (element == null) return;
+            element.style.paddingTop = 0;
+            element.style.paddingBottom = 0;
+            element.style.marginTop = 0;
+            element.style.marginBottom = 0;
+        }
+
+        /// <summary>
+        /// Takes the fill, the background image and the outline off one element. The image too:
+        /// a nine-sliced panel texture is a background the colour alone would not clear.
+        /// </summary>
+        private static void Unpaint(UITK.VisualElement element)
+        {
+            if (element == null) return;
+            element.style.backgroundColor = UnityEngine.Color.clear;
+            element.style.backgroundImage = new UITK.StyleBackground(UITK.StyleKeyword.None);
+            element.style.borderTopWidth = 0;
+            element.style.borderBottomWidth = 0;
+            element.style.borderLeftWidth = 0;
+            element.style.borderRightWidth = 0;
+        }
+
+        /// <summary>
+        /// Takes whatever width is going and gives up none of it. minWidth 0 is the part that
+        /// matters: a flex item will not shrink below its content without it, and the theme's
+        /// fixed width counts as content.
+        /// </summary>
+        private static void Stretch(UITK.VisualElement element)
+        {
+            element.style.flexGrow = 1;
+            element.style.flexShrink = 1;
+            element.style.flexBasis = new UITK.StyleLength(UITK.StyleKeyword.Auto);
+            element.style.minWidth = 0;
+            element.style.width = new UITK.StyleLength(UITK.StyleKeyword.Auto);
+            element.style.maxWidth = new UITK.StyleLength(UITK.StyleKeyword.None);
         }
 
         /// <summary>The game's dropdown row, as in its SETTINGS (handedness, resolution).</summary>
@@ -417,7 +691,7 @@ namespace CustomScoreboard.UI
         {
             var plate = new UITK.VisualElement { pickingMode = UITK.PickingMode.Ignore };
             plate.style.width = 40;
-            plate.style.height = 28;
+            plate.style.height = RowControlHeight;
             plate.style.flexShrink = 0;
             plate.style.backgroundColor = new Color(1f, 1f, 1f, 0.12f);
             plate.style.borderTopWidth = 1;

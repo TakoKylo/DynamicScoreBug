@@ -21,8 +21,11 @@ namespace CustomScoreboard.UI
                 // Reset state and stats when connecting to server
                 isInMainMenu = false;
                 hasShownWinAnimation = false;
-                blueTeamShots = 0;
-                redTeamShots = 0;
+                // Whatever game is already in progress here, its score is the starting point and
+                // not something that just happened - see _gameStateSynced. Cleared before the
+                // poll below rather than relying on it, because a live state can land first.
+                _gameStateSynced = false;
+                ResetShotTotals();
                 playerShots.Clear();
                 cachedPlayerStats.Clear();
                 nativeGoalieStats.Clear();
@@ -109,6 +112,10 @@ namespace CustomScoreboard.UI
                 // forget the phase here; otherwise the next server's first state looks unchanged.
                 currentPhase = GamePhase.None;
                 previousPhase = GamePhase.None;
+                // And forget the score, so the next server's first state is read as a baseline.
+                // Carried over, a 3-0 here against a 4-2 there is two goals the scorebug never
+                // saw scored and animates on arrival.
+                _gameStateSynced = false;
             }
             catch (Exception ex)
             {
@@ -126,6 +133,9 @@ namespace CustomScoreboard.UI
 
                 var root = GetRootVisualElement();
                 if (root == null) return;
+                // Lent to the PREVIEW window, so its parent is deliberately not the root. Without
+                // this the check below reads that as a UI reload and rebuilds on every call.
+                if (IsLentOut) return;
                 if (scoreboardContainer != null && scoreboardContainer.parent == root) return;
 
                 DebugLog("[CustomScoreboard] UI root changed - rebuilding scorebug");
