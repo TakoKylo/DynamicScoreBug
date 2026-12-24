@@ -110,7 +110,7 @@ namespace CustomScoreboard.UI
                     .OnComplete(() => leagueLogo.style.display = DisplayStyle.None);
             }
             
-            float targetWidth = ScorebugAnchor.GoalOverlayWidth;
+            float targetWidth = Metrics.OverlayWidth;
             float holdDuration = temporary ? 3.0f : 4.5f; // 2x or 3x the goal hold time
             float rockAngle = 3f; // Rotation angle in degrees
             
@@ -244,7 +244,7 @@ namespace CustomScoreboard.UI
             
             // Wipe out animation. Anchored coords: shift translate-X by (targetWidth - w)
             // so the right edge stays fixed while the left edge slides rightward.
-            float targetWidth = ScorebugAnchor.GoalOverlayWidth;
+            float targetWidth = Metrics.OverlayWidth;
 
             DOTween.Sequence()
                 .SetTarget(winOverlay)
@@ -285,7 +285,14 @@ namespace CustomScoreboard.UI
         {
             try
             {
-                if (goalOverlay == null || config == null || !config.enablePopups) 
+                // Meme mode's goal clip, before the popup gate below rather than after it: it is
+                // its own feature with its own toggle, and somebody running with ENABLE POPUPS
+                // off has not thereby asked for the clips to stop too. Every goal path in the mod
+                // comes through here - both live ones and the TESTS tab's buttons - so this is
+                // the one place it needs to go.
+                MemeClipOnGoal();
+
+                if (goalOverlay == null || config == null || !config.enablePopups)
                 {
                     onComplete?.Invoke();
                     return;
@@ -373,7 +380,7 @@ namespace CustomScoreboard.UI
             }
             
             // Animate: wipe left-to-right, pulse with rotation, rock text back-and-forth, then wipe away
-            float targetWidth = ScorebugAnchor.GoalOverlayWidth;
+            float targetWidth = Metrics.OverlayWidth;
             float rockAngle = 3f; // Rotation angle in degrees
             // SetTarget so DOTween.Kill(goalOverlay) in OnDestroy can find this sequence;
             // OnKill releases the animation lock if the sequence is killed before OnComplete.

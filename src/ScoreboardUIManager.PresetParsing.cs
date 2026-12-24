@@ -136,6 +136,90 @@ namespace CustomScoreboard.UI
                 }
             }
 
+            if (result.formatVersion < 4)
+            {
+                // Size presets store scoreboardX, and before format 4 a centre anchor put the
+                // scorebug's left edge on the centre line, so every stored X is about minus half
+                // the bug's width. Applying such a preset after the anchor was fixed would throw
+                // the scorebug off the right of the screen, which is the same correction
+                // ScoreboardConfig.Migrate makes to the config itself - see the v5 block there.
+                //
+                // The width depends on the preset's own style and section widths, so each one is
+                // measured through a config it has been applied to rather than from a constant.
+                foreach (var preset in result.sizePresets)
+                {
+                    var probe = new ScoreboardConfig();
+                    probe.ApplySizePresetForMeasurement(preset);
+
+                    string anchor = ScorebugAnchorLayout.Normalize(probe.scorebugAnchor);
+                    bool centredX = !ScorebugAnchorLayout.IsLeft(anchor) && !ScorebugAnchorLayout.IsRight(anchor);
+                    bool centredY = !ScorebugAnchorLayout.IsTop(anchor) && !ScorebugAnchorLayout.IsBottom(anchor);
+                    if (!centredX && !centredY) continue;
+
+                    var metrics = ScorebugMetrics.For(probe);
+                    if (centredX && metrics.Width > 0f) preset.scoreboardX += metrics.Width / 2f;
+                    if (centredY && metrics.Height > 0f) preset.scoreboardY += metrics.Height / 2f;
+                }
+            }
+
+            if (result.formatVersion < 6)
+            {
+                // Before format 6 a size preset's X and Y were an OFFSET from its anchor - panel
+                // units below format 5, a percentage of the screen at format 5. They are the
+                // position itself now. Nothing can be converted here: that needs the screen the
+                // pack is being used on rather than the one it was authored on, and the
+                // scorebug's own size. Each preset is labelled with the shape it holds, and the
+                // config that adopts it inherits the label and is converted on its first
+                // reposition.
+                string wasUnits = result.formatVersion < 5
+                    ? ScorebugAnchorLayout.Pixels
+                    : ScorebugAnchorLayout.Percent;
+                foreach (var preset in result.sizePresets)
+                    preset.scorebugPositionUnits = wasUnits;
+            }
+
+            if (result.formatVersion < 7)
+            {
+                // gameSummaryHeight is the end-of-game panel's ceiling now rather than a figure
+                // nothing read, and every pack written before format 7 carries the 300 that was
+                // the default while it did nothing - too little for even the heading, the score
+                // and the three stars, so a pack still carrying it would strip the roster out of
+                // the panel. Only that exact value moves: a pack author who picked their own
+                // number meant it.
+                foreach (var preset in result.sizePresets)
+                {
+                    if (Mathf.Approximately(preset.gameSummaryHeight,
+                            ScoreboardConfig.LegacyGameSummaryHeight))
+                        preset.gameSummaryHeight = ScoreboardConfig.DefaultGameSummaryHeight;
+                }
+            }
+
+            if (result.formatVersion < 8)
+            {
+                // A team preset's logo offsets are a nudge from the centre of the room the style
+                // gives the logo. Before format 8 the classic bar read them as an absolute
+                // position from its team section's top-left corner, so a pack written then puts
+                // the crest half a section too far right and too far down if it is applied as
+                // written - the same conversion ScoreboardConfig.Migrate makes at v10.
+                //
+                // A team preset carries no style, so this assumes the classic bar, which is what
+                // every pack written before format 8 was authored against: it was the only style
+                // there was until format 7.
+                float classicLogoScale = ScorebugStyleRegistry.Classic
+                    .Metrics(ScoreboardConfig.CreateDefault()).TeamLogoScale;
+                if (classicLogoScale <= 0f) classicLogoScale = 1f;
+
+                foreach (var preset in result.teamPresets)
+                {
+                    // Offsets first: they are worked out from the size the crest was drawn at,
+                    // which is the size the pack holds, before the slider's new reading halves it.
+                    preset.logoOffsetX -= (ScorebugMetrics.TeamSectionWidth - preset.logoWidth) / 2f;
+                    preset.logoOffsetY -= (ScorebugMetrics.SectionHeight - preset.logoHeight) / 2f;
+                    preset.logoWidth /= classicLogoScale;
+                    preset.logoHeight /= classicLogoScale;
+                }
+            }
+
             return result;
         }
 
@@ -173,6 +257,14 @@ namespace CustomScoreboard.UI
             {
                 var p = new SizePreset();
                 p.presetName = ParseStringValue(objJson, "presetName", "Size Preset");
+                // A pack without these keys (every format-2 pack) was laid out for the classic bar
+                // at the top centre, so those are the defaults rather than anything of the user's.
+                p.styleId = ParseStringValue(objJson, "styleId", d.styleId);
+                if (string.IsNullOrEmpty(p.styleId)) p.styleId = d.styleId;
+                p.scorebugAnchor = ParseStringValue(objJson, "scorebugAnchor", d.scorebugAnchor);
+                if (string.IsNullOrEmpty(p.scorebugAnchor)) p.scorebugAnchor = d.scorebugAnchor;
+                p.scorebugPositionUnits = ParseStringValue(objJson, "scorebugPositionUnits", d.scorebugPositionUnits);
+                if (string.IsNullOrEmpty(p.scorebugPositionUnits)) p.scorebugPositionUnits = d.scorebugPositionUnits;
                 p.scoreboardX = ParseFloatValue(objJson, "scoreboardX", d.scoreboardX);
                 p.scoreboardY = ParseFloatValue(objJson, "scoreboardY", d.scoreboardY);
                 p.scoreboardScale = ParseFloatValue(objJson, "scoreboardScale", d.scoreboardScale);
@@ -486,6 +578,9 @@ namespace CustomScoreboard.UI
                     var p = sizePresetsToSave[i];
                     sb.AppendLine("    {");
                     sb.AppendLine("      \"presetName\": " + Q(p.presetName ?? "Size Preset") + ",");
+                    sb.AppendLine("      \"styleId\": " + Q(string.IsNullOrEmpty(p.styleId) ? "classic" : p.styleId) + ",");
+                    sb.AppendLine("      \"scorebugAnchor\": " + Q(string.IsNullOrEmpty(p.scorebugAnchor) ? "TopCenter" : p.scorebugAnchor) + ",");
+                    sb.AppendLine("      \"scorebugPositionUnits\": " + Q(string.IsNullOrEmpty(p.scorebugPositionUnits) ? ScorebugAnchorLayout.Screen : p.scorebugPositionUnits) + ",");
                     sb.AppendLine("      \"scoreboardX\": " + F(p.scoreboardX) + ",");
                     sb.AppendLine("      \"scoreboardY\": " + F(p.scoreboardY) + ",");
                     sb.AppendLine("      \"scoreboardScale\": " + F(p.scoreboardScale) + ",");
@@ -562,6 +657,12 @@ namespace CustomScoreboard.UI
 
         // ========== DEFAULTS ==========
 
+        /// <summary>
+        /// What a player with no presets file starts with: the two sides of the bar, and the
+        /// layout the mod ships drawn the way it ships it. Kept in step with the
+        /// ScoreboardPresets.json beside the DLL, which is what most people actually get - this
+        /// is the fallback for anyone whose copy is missing or unreadable.
+        /// </summary>
         private void InitializeDefaultPresets(PresetsConfig presets)
         {
             presets.formatVersion = PresetsConfig.CurrentFormatVersion;
@@ -570,83 +671,42 @@ namespace CustomScoreboard.UI
             {
                 presets.teamPresets.Add(new TeamPreset
                 {
-                    presetName = "PPHL Away",
-                    teamName = " Away",
+                    presetName = "BLU",
+                    teamName = "BLU",
                     teamColorHex = "#FFFFFF",
                     teamTextColorHex = "#00205b",
                     borderColorHex = "#00205b",
                     gradientLeftColorHex = "#FFFFFF",
                     gradientRightColorHex = "#000000",
-                    logoFile = "leaguelogo.png",
-                    logoWidth = 100f,
-                    logoHeight = 100f,
-                    logoOffsetX = 93f,
-                    logoOffsetY = -37f
+                    logoFile = "leaguelogo.png"
                 });
 
                 presets.teamPresets.Add(new TeamPreset
                 {
-                    presetName = "PPHL Home",
-                    teamName = " Home",
-                    teamColorHex = "#00205b",
+                    presetName = "RED",
+                    teamName = "RED",
+                    teamColorHex = "#ce1126",
                     teamTextColorHex = "#FFFFFF",
                     borderColorHex = "#FFFFFF",
-                    gradientLeftColorHex = "#00205b",
+                    gradientLeftColorHex = "#FFFFFF",
                     gradientRightColorHex = "#000000",
-                    logoFile = "leaguelogo.png",
-                    logoWidth = 100f,
-                    logoHeight = 100f,
-                    logoOffsetX = 93f,
-                    logoOffsetY = -37f
+                    logoFile = "leaguelogo.png"
                 });
             }
 
             if (presets.sizePresets.Count == 0)
             {
+                // A layout preset carries the style, where the scorebug sits and the league
+                // logo, so that is all this sets; the rest of a SizePreset still round-trips to
+                // disk but is no longer applied - see ScoreboardConfig.ApplySizePreset. Built in
+                // code, so the field initialisers fill everything else in, including the
+                // position, which they hold as a percentage of the screen.
                 presets.sizePresets.Add(new SizePreset
                 {
-                    presetName = "Normal PPHL",
-                    scoreboardX = -350,
-                    scoreboardY = 40,
-                    scoreboardScale = 1.68f,
-                    leagueLogoFile = "PPHL.png",
-                    leagueLogoOffsetX = 0,
-                    leagueLogoOffsetY = 0,
-                    leagueLogoWidth = 50,
-                    leagueLogoHeight = 55,
-                    lineupPopupOffsetY = 80,
-                    lineupPopupOffsetX = 276,
-                    blueStatPopupOffsetX = 97,
-                    redStatPopupOffsetX = 597,
-                    statPopupOffsetY = 11,
-                    scoringSummaryX = 276,
-                    scoringSummaryY = 70,
-                    scoringSummaryScale = 1,
-                    periodSummaryX = 276,
-                    periodSummaryY = 90,
-                    periodSummaryScale = 1,
-                    goalOverlayOffsetX = 355,
-                    goalOverlayWidth = 741,
-                    goalOverlayHeight = 42,
-                    animationLogoWidth = 500,
-                    animationLogoHeight = 500,
-                    statPopupSlideDistance = 18,
-                    lineupPopupSlideDistance = 66,
-                    scoringSummarySlideDistance = 60,
-                    periodSummarySlideDistance = 66,
-                    statPopupWidth = 80,
-                    statPopupHeight = 20,
-                    lineupPopupWidth = 735,
-                    lineupPopupHeight = 40,
-                    scoringSummaryWidth = 740,
-                    scoringSummaryHeight = 20,
-                    periodSummaryWidth = 740,
-                    periodSummaryHeight = 40,
-                    gameSummaryOffsetX = 940,
-                    gameSummaryOffsetY = 100,
-                    gameSummarySlideDistance = 160,
-                    gameSummaryWidth = 800,
-                    gameSummaryHeight = 300
+                    presetName = "Classic PPHL",
+                    styleId = ScorebugStyleRegistry.Classic.Id,
+                    scorebugAnchor = ScorebugAnchorLayout.Default,
+                    leagueLogoFile = "PPHL.png"
                 });
             }
         }

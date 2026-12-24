@@ -11,6 +11,11 @@ libs/
 # Decompiled third-party mod source — kept locally for reference, not redistributed.
 ToasterReskinLoader_Decompiled/
 
+# Meme mode's clip pack, cut from somebody else's video by tools/build-memeclips.ps1.
+# The build copies whatever is here next to the DLL so a local pack installs itself, but the
+# clips are not ours to hand out: keep them local and leave them out of any release.
+memeclips/
+
 # IDE / editor
 .vs/
 .idea/

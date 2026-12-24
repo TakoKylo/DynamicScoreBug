@@ -3,7 +3,7 @@
     <TargetFramework>net4.8</TargetFramework>
     <LangVersion>latest</LangVersion>
     <!-- Where the plugin is written. Override with -p:PuckPluginDir=<folder>\ -->
-    <PuckPluginDir Condition="'$(PuckPluginDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Puck\Plugins\ScoreBug\</PuckPluginDir>
+    <PuckPluginDir Condition="'$(PuckPluginDir)' == ''">C:\Program Files (x86)\Steam\steamapps\common\Puck\Plugins\ScoreBug\B1692\</PuckPluginDir>
     <OutputPath>$(PuckPluginDir)</OutputPath>
     <!-- The game treats a plugin as built for it only when the DLL sits in a B<game version>
          sub-folder (e.g. Plugins\ScoreBug\B300\). Pass -p:GameVersion=300 to build into one. -->
@@ -37,7 +37,17 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
       <Link>scorebuglogos\%(Filename)%(Extension)</Link>
     </None>
-    
+
+    <!-- Meme mode's clips, copied next to the DLL the same way the logos are, so a local pack
+         is installed by building rather than by hand. The folder is gitignored and is normally
+         empty: the clips are cut from somebody else's video by tools\build-memeclips.ps1 and
+         are NOT redistributable, so they must never be committed or shipped with a release.
+         An empty folder matches nothing here and the build carries on. -->
+    <None Include="memeclips\*.webm">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <Link>memeclips\%(Filename)%(Extension)</Link>
+    </None>
+
     <!-- Include JSON config defaults to be copied to output -->
     <None Include="CustomScoreboard.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

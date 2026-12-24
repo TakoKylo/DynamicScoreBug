@@ -26,7 +26,19 @@ namespace CustomScoreboard.UI
         public void TestLineupPopup()
         {
             DebugLog("[CustomScoreboard] Testing lineup popup");
-            ShowPlayerLineup();
+
+            // The real roster when there is one, a made-up six a side when there is not. The
+            // button used to warn and do nothing with nobody on the teams, which is every time it
+            // is pressed from the main menu - where the preview window makes it the one place the
+            // card can be checked at all.
+            var blue = RosterFor(PlayerTeam.Blue);
+            var red = RosterFor(PlayerTeam.Red);
+            if (blue.Count == 0 && red.Count == 0)
+            {
+                blue = SampleRoster(true);
+                red = SampleRoster(false);
+            }
+            ShowPlayerLineup(blue, red);
         }
         
         public void TestScoringSummary()
@@ -37,12 +49,17 @@ namespace CustomScoreboard.UI
             {
                 // Show the actual last goal that was scored
                 ShowScoringSummary(lastGoalMessage);
+                return;
             }
-            else
-            {
-                DebugWarning("[CustomScoreboard] No goal has been scored yet this game");
-                // Show a message or do nothing
-            }
+
+            // No goal yet - in the main menu there never will be one. Draw the card from a made-up
+            // goal rather than warning into the log: this is the card with the most to check (two
+            // layouts, a height slider, a slide direction) and it used to be the one card that
+            // could not be looked at until somebody had scored.
+            DebugLog("[CustomScoreboard] No goal this game - showing a sample card");
+            DrawScoringSummary("SAMPLE SCORER", 2, 1, 3,
+                "Assists: SAMPLE PASSER (1G 4A 5P), SAMPLE WINGER (0G 2A 2P)",
+                "A SAMPLE PASSER, SAMPLE WINGER");
         }
         
         public void TestPeriodSummary()
@@ -149,10 +166,9 @@ namespace CustomScoreboard.UI
             ShowOTWinAnimation(team, null);
         }
 
-        public void TestShootoutStart()
-        {
-            OnShootoutBegin();
-        }
+        // There is deliberately no shootout-start test. Raising the flag by hand latched the mod
+        // into shootout mode with nothing to lower it again - no goal animation and no scoring
+        // summary for the rest of the session - and a real shootout raises it anyway.
 
         public void TestShootoutWin(PlayerTeam team)
         {

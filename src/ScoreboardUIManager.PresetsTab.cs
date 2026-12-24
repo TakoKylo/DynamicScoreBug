@@ -26,16 +26,18 @@ namespace CustomScoreboard.UI
                 GameUI.Button("SAVE LEFT SIDE", () => AddPresetRow(true, "New Team Preset"), small: true),
                 GameUI.Button("SAVE RIGHT SIDE", () => AddPresetRow(false, "New Team Preset"), small: true)));
 
-            // ---- Size presets ----
-            var sizes = AddCfgSection(container, "Size presets",
-                "A saved layout: position, scale, league logo, section widths and colours, popup and animation placement.");
+            // ---- Layout presets ----
+            var sizes = AddCfgSection(container, "Layout presets",
+                "A saved layout: the style, where the scorebug sits and how big it is, and the league logo. "
+                + "Nothing else - colours, section widths and popup placement stay where you set them, "
+                + "so switching layout does not undo the rest of your setup.");
 
             var sizeRows = new UITK.VisualElement();
             sizes.Add(sizeRows);
             BuildSizePresetRows(sizeRows);
 
             sizes.Add(MakeActionsRow(new[] { "save size preset layout" },
-                GameUI.Button("SAVE CURRENT LAYOUT", () => AddSizePresetRow("New Size Preset"), small: true)));
+                GameUI.Button("SAVE CURRENT LAYOUT", () => AddSizePresetRow("New Layout Preset"), small: true)));
 
             // ---- Sharing ----
             var share = AddCfgSection(container, "Sharing",

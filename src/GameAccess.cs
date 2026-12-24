@@ -18,12 +18,32 @@ namespace CustomScoreboard
 
         private static readonly IReadOnlyList<Player> NoPlayers = new List<Player>();
 
+        /// <summary>
+        /// How long a failed lookup is remembered for.
+        ///
+        /// FindAnyObjectByType walks the scene, and these are asked for from paths that run on
+        /// every replicated game state. A HIT costs nothing to repeat - the field holds it - but
+        /// a MISS used to re-scan on every single call, which is exactly the situation in the
+        /// main menu and between games, where the objects genuinely are not there. Short enough
+        /// that nothing waits noticeably for an object that has just appeared (the init coroutine
+        /// polls at the same cadence), long enough that a miss is not a per-frame scene scan.
+        /// </summary>
+        private const float MissRetryInterval = 0.5f;
+
+        private static float _nextUiManagerScan;
+        private static float _nextGameStateScan;
+
         /// <summary>The game's UIManager, or null before it exists.</summary>
         public static UIManager UI
         {
             get
             {
-                if (_uiManager == null) _uiManager = Object.FindAnyObjectByType<UIManager>();
+                if (_uiManager == null)
+                {
+                    if (Time.unscaledTime < _nextUiManagerScan) return null;
+                    _nextUiManagerScan = Time.unscaledTime + MissRetryInterval;
+                    _uiManager = Object.FindAnyObjectByType<UIManager>();
+                }
                 return _uiManager;
             }
         }
@@ -50,6 +70,10 @@ namespace CustomScoreboard
 
         private static readonly Dictionary<System.Type, UIView> _views = new Dictionary<System.Type, UIView>();
 
+        // When a view that was not found may be looked for again - one timer per type, for the
+        // same reason as the two above.
+        private static readonly Dictionary<System.Type, float> _viewMisses = new Dictionary<System.Type, float>();
+
         /// <summary>One of the game's UI views (they are components on the UIManager object).</summary>
         public static T View<T>() where T : UIView
         {
@@ -61,12 +85,23 @@ namespace CustomScoreboard
             UIView cached;
             if (_views.TryGetValue(type, out cached) && cached != null) return cached;
 
+            float retryAt;
+            if (_viewMisses.TryGetValue(type, out retryAt) && Time.unscaledTime < retryAt) return null;
+
             UIView found = null;
             var ui = UI;
             if (ui != null) found = ui.GetComponent(type) as UIView;
             if (found == null) found = Object.FindAnyObjectByType(type, FindObjectsInactive.Include) as UIView;
-            if (found != null) _views[type] = found;
-            else _views.Remove(type);
+            if (found != null)
+            {
+                _views[type] = found;
+                _viewMisses.Remove(type);
+            }
+            else
+            {
+                _views.Remove(type);
+                _viewMisses[type] = Time.unscaledTime + MissRetryInterval;
+            }
             return found;
         }
 
@@ -75,7 +110,12 @@ namespace CustomScoreboard
         {
             get
             {
-                if (_uiGameState == null) _uiGameState = Object.FindAnyObjectByType<UIGameState>();
+                if (_uiGameState == null)
+                {
+                    if (Time.unscaledTime < _nextGameStateScan) return null;
+                    _nextGameStateScan = Time.unscaledTime + MissRetryInterval;
+                    _uiGameState = Object.FindAnyObjectByType<UIGameState>();
+                }
                 return _uiGameState;
             }
         }

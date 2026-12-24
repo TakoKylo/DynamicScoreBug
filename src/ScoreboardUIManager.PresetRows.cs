@@ -63,13 +63,15 @@ namespace CustomScoreboard.UI
                 if (!IsBuiltIn(group.Key))
                     target = MakePackGroup(root, group.Key, group.Value.Count);
 
+                // Same floor as the size presets: a team name wants room before anything else
+                // on the row does.
                 var table = trlColumn
                     ? GameUI.Table(false,
-                        GameUI.Column("Preset", "TEAM PRESET", grow: 1f),
+                        GameUI.Column("Preset", "TEAM PRESET", grow: 2f, minWidth: 300f),
                         GameUI.Column("Trl", "TRL", grow: 1f),
                         GameUI.Column("Actions", "", fit: true))
                     : GameUI.Table(false,
-                        GameUI.Column("Preset", "TEAM PRESET", grow: 1f),
+                        GameUI.Column("Preset", "TEAM PRESET", grow: 1f, minWidth: 300f),
                         GameUI.Column("Actions", "", fit: true));
                 target.Add(table);
 
@@ -99,7 +101,7 @@ namespace CustomScoreboard.UI
                     _presetsConfig.teamPresets[index].presetName = v;
                     if (row != null) row.userData = v + " " + preset.teamName;
                     SavePresetsConfig(_presetsConfig);
-                }, out nameField, null, true, "bare", "full");
+                }, out nameField, null, true, "boxed", "full");
                 nameHolder.style.flexGrow = 1;
                 nameHolder.style.flexShrink = 1;
                 nameHolder.style.minWidth = 0;
@@ -184,7 +186,8 @@ namespace CustomScoreboard.UI
             if (blueSide) _config.ApplyTeamPresetToBlue(preset);
             else _config.ApplyTeamPresetToRed(preset);
             SaveScoreboardConfig(_config);
-            if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI();
+            if (_scoreboardReference != null) _scoreboardReference.RefreshScoreboardUI(_config);
+            RefreshPreview();
 
             // Apply the linked ToasterReskinLoader preset to the same side, if any.
             Integration.ToasterReskinLoaderPresetSync.ApplyPresetByName(preset.trlPresetName, blueSide);
@@ -213,9 +216,10 @@ namespace CustomScoreboard.UI
         {
             root.Clear();
             if (_presetsConfig == null) _presetsConfig = LoadPresetsConfig();
+            ConvertLegacySizePresetPositions(root);
 
             if (_presetsConfig.sizePresets.Count == 0)
-                root.Add(GameUI.Note("No size presets yet. Lay the scorebug out under ADVANCED, then save it below."));
+                root.Add(GameUI.Note("No layout presets yet. Pick a style and place the scorebug under STYLES, then save it below."));
 
             var groups = GroupByPack(_presetsConfig.sizePresets.Select(p => p.packName).ToList());
             foreach (var group in groups)
@@ -224,15 +228,72 @@ namespace CustomScoreboard.UI
                 if (!IsBuiltIn(group.Key))
                     target = MakePackGroup(root, group.Key, group.Value.Count);
 
+                // The name gets a floor and the readout gives way, not the other way round.
+                // LAYOUT used to be a "fit" column, which sizes to its widest cell and never
+                // shrinks: at a long readout - "X -1111px  Y 35px  x2.03" - it took nearly 400
+                // pixels of the row and left the names about 240, so a preset called anything
+                // longer than a dozen characters was cut off mid-word. It is content-sized and
+                // shrinkable now, and its text ellipsises, so the names are served first.
                 var table = GameUI.Table(false,
-                    GameUI.Column("Preset", "SIZE PRESET", grow: 1f),
-                    GameUI.Column("Layout", "LAYOUT", fit: true),
+                    GameUI.Column("Preset", "LAYOUT PRESET", grow: 1f, minWidth: 300f),
+                    GameUI.Column("Layout", "LAYOUT"),
                     GameUI.Column("Actions", "", fit: true));
                 target.Add(table);
 
                 foreach (int index in group.Value)
                     AddSizePresetRow(table, _presetsConfig.sizePresets[index], index, group.Value, IsBuiltIn(group.Key));
             }
+        }
+
+        /// <summary>
+        /// Brings every size preset still holding pre-v8 pixel offsets onto the percentage model,
+        /// once, and writes the result back.
+        ///
+        /// X and Y are a percent of the screen now, so a preset saved before that is the last
+        /// place in the mod still carrying an offset from an anchor. It converted the moment it
+        /// was applied, which worked but meant the list read "X -1111px" beside presets reading
+        /// "X 50%" - two different things under one heading, and no way to compare them.
+        ///
+        /// The conversion needs to know how big the screen is, so it cannot live where the rest
+        /// of the format upgrade does: it waits for a laid-out panel. That is here, the first
+        /// time the list is drawn. If the panel is not measured yet the conversion declines and
+        /// the next rebuild picks it up - the readout still says px in the meantime, which is
+        /// true.
+        ///
+        /// Workshop presets are converted in memory so the list is consistent, and the save path
+        /// drops them: the user's file has never held a pack's presets, and those are re-read
+        /// from the pack each start.
+        /// </summary>
+        private void ConvertLegacySizePresetPositions(UITK.VisualElement measured)
+        {
+            if (_presetsConfig == null || measured == null) return;
+
+            bool changed = false;
+            foreach (var preset in _presetsConfig.sizePresets)
+            {
+                if (preset == null) continue;
+                if (string.Equals(preset.scorebugPositionUnits, ScorebugAnchorLayout.Screen,
+                        StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                // Converted through a throwaway config carrying this preset's own layout, because
+                // the sum depends on how wide the scorebug is and that is the preset's style and
+                // section widths, not whatever is on screen at the moment.
+                var asConfig = ScoreboardConfig.CreateDefault();
+                asConfig.ApplySizePresetForMeasurement(preset);
+                if (!ScorebugAnchorLayout.TryConvertToAbsolute(measured, asConfig, ScorebugMetrics.For(asConfig)))
+                    continue;
+
+                preset.scoreboardX = asConfig.scoreboardX;
+                preset.scoreboardY = asConfig.scoreboardY;
+                preset.scorebugPositionUnits = ScorebugAnchorLayout.Screen;
+                changed = true;
+                Debug.Log("[Scoreboard] Converted size preset '" + preset.presetName
+                    + "' to a screen position: X " + preset.scoreboardX.ToString("0.##")
+                    + "%, Y " + preset.scoreboardY.ToString("0.##") + "%");
+            }
+
+            if (changed) SavePresetsConfig(_presetsConfig);
         }
 
         private void AddSizePresetRow(PUI.Table table, SizePreset preset, int index, List<int> siblings, bool editable)
@@ -267,7 +328,7 @@ namespace CustomScoreboard.UI
                         _config.selectedSizePreset = v;
                         SaveScoreboardConfig(_config);
                     }
-                }, out nameField, null, true, "bare", "full");
+                }, out nameField, null, true, "boxed", "full");
                 nameCell.style.flexGrow = 1;
                 nameCell.style.flexShrink = 1;
                 nameCell.style.minWidth = 0;
@@ -277,9 +338,29 @@ namespace CustomScoreboard.UI
                 nameCell = CellText(preset.presetName);
             }
 
-            // A one-line readout of what the preset does, so the list is scannable.
-            var layout = CellText("X " + Fmt(preset.scoreboardX, "0") + "  Y " + Fmt(preset.scoreboardY, "0")
+            // A one-line readout of everything the preset applies, so the list is scannable and
+            // nothing it is about to change goes unnamed. That is the whole of a layout preset
+            // now: the style, the anchor, X, Y, scale and the league logo.
+            var presetStyle = ScorebugStyleRegistry.Resolve(preset.styleId);
+            string anchor = ScorebugAnchorLayout.Normalize(preset.scorebugAnchor);
+            string shape = presetStyle.DisplayName + "  " + anchor + "  ";
+            string logoName = System.IO.Path.GetFileNameWithoutExtension(preset.leagueLogoFile ?? "");
+            if (!string.IsNullOrEmpty(logoName)) shape += logoName + "  ";
+
+            // One decimal and a unit marker: the offsets are a percent of the screen now, and
+            // whole numbers would round a fractional percentage to something wrong. A pack written
+            // before format 5 still holds panel units, so it says so rather than claiming a
+            // percentage it is not - it converts the first time it is actually used.
+            bool presetPercent = !string.Equals(preset.scorebugPositionUnits, ScorebugAnchorLayout.Pixels,
+                System.StringComparison.OrdinalIgnoreCase);
+            string unit = presetPercent ? "%" : "px";
+            var layout = CellSubText(shape
+                + "X " + Fmt(preset.scoreboardX, "0.#") + unit
+                + "  Y " + Fmt(preset.scoreboardY, "0.#") + unit
                 + "  x" + Fmt(preset.scoreboardScale, "0.##"));
+            // The name field now fills its column, so the readout needs a gap of its own or it
+            // reads as the tail of whatever the preset is called.
+            layout.style.marginLeft = 12;
             layout.style.marginRight = 8;
 
             var actions = GameUI.Row();
@@ -330,13 +411,14 @@ namespace CustomScoreboard.UI
                 _config.ApplySizePreset(preset);
                 SaveScoreboardConfig(_config);
                 if (_scoreboardReference != null && _config.enableCustomScoreboard)
-                    _scoreboardReference.RefreshScoreboardUI();
+                    _scoreboardReference.RefreshScoreboardUI(_config);
+                RefreshPreview();
                 Debug.Log("[Scoreboard] Applied size preset: " + preset.presetName);
                 RefreshUI();
             }));
 
             row = GameUI.AddRow(table, nameCell, layout, actions);
-            MarkSearchable(row, preset.presetName, preset.packName);
+            MarkSearchable(row, preset.presetName, preset.packName, presetStyle.DisplayName, anchor);
         }
 
         private void AddSizePresetRow(string defaultName)
@@ -401,6 +483,17 @@ namespace CustomScoreboard.UI
             return label;
         }
 
+        // A readout beside a name: the same cell text, smaller and dimmer, because it describes
+        // the row rather than naming it. It is also the column that gives way when the row runs
+        // out of width, and type this size has far less to give up.
+        private static UITK.Label CellSubText(string text)
+        {
+            var label = CellText(text);
+            label.style.fontSize = 15;
+            label.style.color = new Color(0.72f, 0.72f, 0.72f);
+            return label;
+        }
+
         // Buttons in a row's action cell sit 8px apart, as in PlayerQoL's tables.
         private static void AddAction(UITK.VisualElement actions, UITK.VisualElement item)
         {
@@ -442,16 +535,32 @@ namespace CustomScoreboard.UI
             int pos = siblings != null ? siblings.IndexOf(index) : -1;
             if (pos < 0) return;
 
+            // The first row has no up and the last has no down, and the gap is kept rather than
+            // closed: without it the one remaining arrow slid into the other's place and the
+            // chevrons zigzagged down the list instead of sitting in two columns.
             if (pos > 0)
             {
                 int target = siblings[pos - 1];
                 AddAction(actions, GameUI.ChevronButton(true, () => swap(index, target)));
             }
+            else AddAction(actions, ChevronGap());
+
             if (pos < siblings.Count - 1)
             {
                 int target = siblings[pos + 1];
                 AddAction(actions, GameUI.ChevronButton(false, () => swap(index, target)));
             }
+            else AddAction(actions, ChevronGap());
+        }
+
+        // An empty slot the width of a chevron button, to hold its column open.
+        private static UITK.VisualElement ChevronGap()
+        {
+            var gap = new UITK.VisualElement();
+            gap.style.width = 32;
+            gap.style.flexShrink = 0;
+            gap.pickingMode = UITK.PickingMode.Ignore;
+            return gap;
         }
 
         /// <summary>

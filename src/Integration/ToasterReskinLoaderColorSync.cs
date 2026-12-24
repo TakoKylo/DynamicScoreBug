@@ -21,14 +21,19 @@ namespace CustomScoreboard.Integration
     /// After writing, TRL is told to repaint through ToasterReskinLoaderAPI.NotifyTeamColorsChanged /
     /// NotifyMinimapSettingsChanged (internal statics), falling back to the swappers' RefreshAll.
     ///
-    /// THIS IS A ONE-WAY PUSH, DELIBERATELY. While the matching toggle is on, the scorebug OWNS
+    /// THE VALUES ARE PUSHED ONE WAY, DELIBERATELY. While the toggle is on, the scorebug OWNS
     /// these values in TRL: it overwrites them and switches TRL's per-team colour flags on, because
-    /// TRL defaults those to false and gates the colours behind them. Switching the toggle off
-    /// stops the scorebug pushing; it does NOT put TRL's previous values back, and TRL's own menu
-    /// is where they are set again.
+    /// TRL defaults those to false and gates the colours behind them.
     ///
-    /// That is a deliberate choice, not an oversight. A restore was tried and removed, because
-    /// every version of it could hand back values the user never chose:
+    /// Switching the toggle off releases the FLAGS - ReleaseTeamColors puts them back to false, the
+    /// state TRL ships with, so it draws its own colours and minimap icons again - but it does NOT
+    /// put TRL's previous colour VALUES back. Those stay in its profile, inert, and TRL's own menu
+    /// is where they are set again. Minimap number colours have no flag at all, so they stay as
+    /// pushed. See CustomBroadcastScoreboard.SyncToToasterReskinLoader for when the release fires;
+    /// it is the on-to-off transition only, never the steady off state.
+    ///
+    /// Not restoring the values is a deliberate choice, not an oversight. A restore was tried and
+    /// removed, because every version of it could hand back values the user never chose:
     ///   - the snapshot only lives in memory, while TRL writes the pushed values to disk on its own
     ///     schedule (SaveProfile / Settings.Save, from dozens of call sites including a preset
     ///     apply this mod itself triggers), so from the second session on it would "restore" the
@@ -38,8 +43,9 @@ namespace CustomScoreboard.Integration
     ///     worst case stamping stale values over a reset the user just confirmed;
     ///   - a snapshot goes stale the moment the user edits those values in TRL's own menu while the
     ///     sync is on, and TRL saves on every keystroke.
-    /// A restore that lies is worse than no restore. Instead the toggles default to OFF, so the
-    /// scorebug never touches another mod's settings until it is asked to.
+    /// A restore that lies is worse than no restore. So off hands back the flags, which TRL has a
+    /// documented default for, and leaves the values alone, which it does not - and the toggle
+    /// defaults to OFF, so the scorebug never touches another mod's settings until it is asked to.
     /// </summary>
     public static class ToasterReskinLoaderColorSync
     {
@@ -104,17 +110,85 @@ namespace CustomScoreboard.Integration
 
                 bool wroteBlue = SetMember(profile, "blueTeamColor", blueColor);
                 bool wroteRed = SetMember(profile, "redTeamColor", redColor);
-                SetMember(profile, "blueTeamColorEnabled", true);
-                SetMember(profile, "redTeamColorEnabled", true);
 
-                if (wroteBlue || wroteRed)
-                    Debug.Log("[Scoreboard] Synced team colors to TRL - Blue: " + blueHexColor + ", Red: " + redHexColor);
+                // One flag per team, and only for a team whose colour actually landed. These two
+                // used to be set unconditionally, which is the worst thing this class can do on a
+                // TRL build that has moved or retyped the colour fields: SetMember degrades to a
+                // silent no-op by design, so the colour would not be written while custom team
+                // colours were switched ON anyway - handing TRL a team colour nobody chose,
+                // whatever the profile happened to hold. And because this is a one-way push, the
+                // scorebug could not take it back; only TRL's own menu could.
+                if (wroteBlue) SetMember(profile, "blueTeamColorEnabled", true);
+                if (wroteRed) SetMember(profile, "redTeamColorEnabled", true);
 
+                if (!wroteBlue && !wroteRed)
+                {
+                    Debug.LogWarning("[Scoreboard] TRL has no team colour fields on this build"
+                        + " - nothing synced, and its custom team colours left as they were");
+                    return;
+                }
+
+                Debug.Log("[Scoreboard] Synced team colors to TRL - Blue: " + blueHexColor + ", Red: " + redHexColor);
                 NotifyTeamColorsChanged();
             }
             catch (Exception ex)
             {
                 Debug.LogError("[Scoreboard] Error syncing colors to ToasterReskinLoader: " + ex);
+            }
+        }
+
+        /// <summary>
+        /// Switches TRL's two per-team custom colour flags back off and asks TRL to save and
+        /// repaint. Returns false when TRL is absent or has no such flags.
+        ///
+        /// This is the one thing the scorebug can honestly hand back, and it is NOT the
+        /// snapshot-and-restore the class remarks rule out. Those flags default to FALSE in TRL;
+        /// nothing but this mod ever turns them on without the user asking. Putting them back to
+        /// false is therefore writing TRL's own shipped default, not replaying a value from a
+        /// snapshot that may be stale, may belong to a replaced profile object, or may be the
+        /// scorebug's own colours read back a session later. TRL then draws its own team colours
+        /// again, and the colour VALUES this mod wrote are left alone - they are inert behind a
+        /// flag that is off, and TRL's menu is still where they are set.
+        ///
+        /// The caveat, which the panel states: somebody who switched TRL's custom team colours on
+        /// themselves, before ever using the sync, loses that switch along with ours. There is no
+        /// way to tell the two apart - the flag records no provenance.
+        /// </summary>
+        public static bool ReleaseTeamColors()
+        {
+            if (!_isToasterLoaded) return false;
+            try
+            {
+                object profile = GetCurrentProfile();
+                if (profile == null)
+                {
+                    Debug.LogWarning("[Scoreboard] ReskinProfileManager.currentProfile is null - cannot release team colors");
+                    return false;
+                }
+
+                bool blue = SetMember(profile, "blueTeamColorEnabled", false);
+                bool red = SetMember(profile, "redTeamColorEnabled", false);
+                if (!blue && !red)
+                {
+                    Debug.LogWarning("[Scoreboard] TRL has no per-team colour flags on this build - nothing to release");
+                    return false;
+                }
+
+                // Asked to save, because the flags are being cleared ONCE. The push does not need
+                // this - it runs again on every rebuild, so TRL picking its own moment to write
+                // the profile is good enough - but a single clear that TRL never saves would come
+                // back the next time the profile loaded, and the icons with it. Best effort: a
+                // build with no no-argument SaveProfile degrades to TRL's own save schedule.
+                InvokeStatic(_profileManagerType, "SaveProfile");
+
+                Debug.Log("[Scoreboard] Released TRL team colours - its custom team colours are off again");
+                NotifyTeamColorsChanged();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogError("[Scoreboard] Error releasing team colors back to ToasterReskinLoader: " + ex);
+                return false;
             }
         }
 

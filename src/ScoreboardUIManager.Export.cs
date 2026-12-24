@@ -16,10 +16,78 @@ namespace CustomScoreboard.UI
         // HISTORY shows a match's details and PlayerQoL shows a player's.
         private UITK.VisualElement _exportSlot;
 
+        // The slide, through the game's own transition machinery rather than a hand-rolled tween:
+        // UIMatchHistory builds exactly this to bring its match-details window out, so an export
+        // window driven by the same classes moves with the same curve and timing as every other
+        // secondary window in the game. It used to be added at its final position and simply
+        // appear.
+        private global::UITransitionPlayer _exportTransitionPlayer;
+
+        /// <summary>The gap between the panel's window and the one beside it.</summary>
+        private const float SlotGap = 8f;
+
         private bool IsExportDialogOpen => _exportSlot != null;
 
+        /// <summary>
+        /// Where a window in the right-hand slot sits while it is hidden: far enough left that its
+        /// right edge lands on the panel window's right edge, so it comes out from behind the
+        /// panel rather than out of nowhere.
+        ///
+        /// UIMatchHistory takes this from the two elements' worldBound. The arithmetic is the same
+        /// and needs no layout, which matters here because the slot is built the moment it is
+        /// shown: read off worldBound, a window one frame old measures zero and the slide would
+        /// start from the wrong place.
+        /// </summary>
+        private static Vector2 SlotHiddenOffset()
+        {
+            return new Vector2(-(WindowWidth + SlotGap), 0f);
+        }
+
+        /// <summary>Closes the export window the way it opened: sliding back behind the panel.</summary>
         private void CloseExportDialog()
         {
+            if (_exportSlot == null) return;
+
+            UITK.VisualElement slot = _exportSlot;
+            var player = _exportTransitionPlayer;
+
+            // Let go of both now, so the window counts as closed the instant it starts leaving and
+            // EXPORT can be pressed again without waiting out the slide.
+            _exportSlot = null;
+            _exportTransitionPlayer = null;
+
+            if (player == null)
+            {
+                slot.RemoveFromHierarchy();
+                // The same hand-back as the slide path below: the slot is free either way, and a
+                // preview that stood aside for this window must not be stranded just because
+                // there was no transition to play it out.
+                RestorePreviewAfterExport();
+                return;
+            }
+
+            player.Hide(new global::SlideFadeTransition(SlotHiddenOffset), () =>
+            {
+                player.Kill();
+                slot.RemoveFromHierarchy();
+                // The slot is free again, so a preview that stood aside for this window comes back.
+                RestorePreviewAfterExport();
+            });
+        }
+
+        /// <summary>
+        /// Takes the export window away without the slide: the panel itself is closing, so there
+        /// is nothing left to slide out of, and a tween still running against a detached window
+        /// would hold the player alive past the panel it belonged to.
+        /// </summary>
+        private void CloseExportDialogAtOnce()
+        {
+            if (_exportTransitionPlayer != null)
+            {
+                _exportTransitionPlayer.HideAtOnce();
+                _exportTransitionPlayer.Kill();
+                _exportTransitionPlayer = null;
+            }
             if (_exportSlot == null) return;
             _exportSlot.RemoveFromHierarchy();
             _exportSlot = null;
@@ -182,12 +250,17 @@ For more details look up how to upload mods to the steam workshop!
             try
             {
                 if (_layer == null) return;
-                CloseExportDialog();
+                // At once, not with the slide: a second window sliding away while this one slides
+                // in would cross it on screen.
+                CloseExportDialogAtOnce();
+                // One slot beside the panel, and this window wants it. The preview stands aside
+                // and is put back by CloseExportDialog.
+                if (IsPreviewOpen) { _previewWaitingForSlot = true; ClosePreviewAtOnce(); }
                 GameUI.CloseOpenDropdowns(_layer);
 
                 var slot = new UITK.VisualElement { name = "Scorebug_ExportSlot", pickingMode = UITK.PickingMode.Ignore };
                 slot.style.position = UITK.Position.Absolute;
-                slot.style.left = WindowLeft + WindowWidth + 8f;
+                slot.style.left = WindowLeft + WindowWidth + SlotGap;
                 slot.style.top = new UITK.Length(50, UITK.LengthUnit.Percent);
                 slot.style.translate = new UITK.Translate(new UITK.Length(0), new UITK.Length(-50, UITK.LengthUnit.Percent), 0f);
                 slot.style.width = WindowWidth;
@@ -261,10 +334,23 @@ For more details look up how to upload mods to the steam workshop!
 
                 _layer.Add(slot);
                 _exportSlot = slot;
+
+                // The window inside the slot is what moves, not the slot: the slot holds the
+                // place, exactly as MatchDetailsSlot does for the match-details window. Show poses
+                // it hidden and tweens it out in one call, so there is no frame of it sitting at
+                // its final position first.
+                _exportTransitionPlayer = new global::UITransitionPlayer(window);
+                _exportTransitionPlayer.Show(new global::SlideFadeTransition(SlotHiddenOffset));
             }
             catch (Exception e)
             {
                 Debug.LogError("[Scoreboard] Failed to show export window: " + e);
+                // A half-built window must not be left holding the slot: without this a throw
+                // after _exportSlot was set leaves it on screen with no transition player, which
+                // no close path can slide away, and the preview that stood aside above waits for
+                // a window that is never coming. Both are given back here.
+                CloseExportDialogAtOnce();
+                RestorePreviewAfterExport();
             }
         }
 

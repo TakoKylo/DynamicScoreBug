@@ -10,39 +10,45 @@ namespace CustomScoreboard.UI
     {
         private void BuildTestsTab(UITK.VisualElement container)
         {
-            var intro = GameUI.Note(
-                "Fires the real popups and animations on the scorebug, so they only show while you are in a game. The panel stays open.");
-            intro.style.marginTop = 0;
-            container.Add(intro);
+            // Reached as the last stretch of the ADVANCED tab rather than as a tab of its own, so
+            // it introduces itself with a heading instead of sitting flush against the tab strip.
+            container.Add(GameUI.Heading("TESTS"));
+            container.Add(GameUI.Note(
+                "Fires the real popups and animations on the real scorebug. Open the PREVIEW window and the scorebug moves into it, so they "
+                + "play there where you can watch them; with it closed they play on the bug on screen, which means in a game. Every one of "
+                + "them works with no game running: LINEUP and SCORING SUMMARY fall back to made-up names when there is nobody on the teams "
+                + "and nothing has been scored. The panel stays open."));
 
-            var sb = _scoreboardReference;
+            // Read at click time, not here: these grids outlive a rebuild, and the preview builds
+            // its own copy of them.
+            Func<CustomBroadcastScoreboard> sbRef = () => _scoreboardReference;
 
             // ---- Popups ----
             var popups = AddCfgSection(container, "Popups");
             var popupGrid = MakeButtonGrid();
-            popupGrid.Add(MakeTestButton("SHOT SPEED", "Both teams", () => { if (sb != null) sb.TestShotSpeedPopup(); }));
-            popupGrid.Add(MakeTestButton("SAVE %", "Both goalies", () => { if (sb != null) sb.TestSavePercentagePopup(); }));
-            popupGrid.Add(MakeTestButton("LINEUP", "Production staff", () => { if (sb != null) sb.TestLineupPopup(); }));
-            popupGrid.Add(MakeTestButton("SCORING SUMMARY", null, () => { if (sb != null) sb.TestScoringSummary(); }));
-            popupGrid.Add(MakeTestButton("PERIOD SUMMARY", null, () => { if (sb != null) sb.TestPeriodSummary(); }));
-            popupGrid.Add(MakeTestButton("GAME SUMMARY", "Stats and three stars", () => { if (sb != null) sb.TestEndOfGameSummary(); }));
+            popupGrid.Add(MakeTestButton("SHOT SPEED", "Both teams", () => { var sb = sbRef(); if (sb != null) sb.TestShotSpeedPopup(); }));
+            popupGrid.Add(MakeTestButton("SAVE %", "Both goalies", () => { var sb = sbRef(); if (sb != null) sb.TestSavePercentagePopup(); }));
+            popupGrid.Add(MakeTestButton("LINEUP", "Production staff", () => { var sb = sbRef(); if (sb != null) sb.TestLineupPopup(); }));
+            popupGrid.Add(MakeTestButton("SCORING SUMMARY", null, () => { var sb = sbRef(); if (sb != null) sb.TestScoringSummary(); }));
+            popupGrid.Add(MakeTestButton("PERIOD SUMMARY", null, () => { var sb = sbRef(); if (sb != null) sb.TestPeriodSummary(); }));
+            popupGrid.Add(MakeTestButton("GAME SUMMARY", "Stats and three stars", () => { var sb = sbRef(); if (sb != null) sb.TestEndOfGameSummary(); }));
             popups.Add(popupGrid);
 
             // ---- Goal animations ----
             var goals = AddCfgSection(container, "Goal animations");
             var goalGrid = MakeButtonGrid();
-            goalGrid.Add(MakeTestButton("BLUE GOAL", null, () => { if (sb != null) sb.TestGoalAnimation(PlayerTeam.Blue); }));
-            goalGrid.Add(MakeTestButton("RED GOAL", null, () => { if (sb != null) sb.TestGoalAnimation(PlayerTeam.Red); }));
+            goalGrid.Add(MakeTestButton("BLUE GOAL", null, () => { var sb = sbRef(); if (sb != null) sb.TestGoalAnimation(PlayerTeam.Blue); }));
+            goalGrid.Add(MakeTestButton("RED GOAL", null, () => { var sb = sbRef(); if (sb != null) sb.TestGoalAnimation(PlayerTeam.Red); }));
             goals.Add(goalGrid);
 
             // ---- Win animations ----
             var wins = AddCfgSection(container, "Win animations");
             var winGrid = MakeButtonGrid();
-            winGrid.Add(MakeTestButton("BLUE WIN", null, () => { if (sb != null) sb.TestWinAnimation(PlayerTeam.Blue, false); }));
-            winGrid.Add(MakeTestButton("BLUE SHUTOUT", null, () => { if (sb != null) sb.TestWinAnimation(PlayerTeam.Blue, true); }));
-            winGrid.Add(MakeTestButton("RED WIN", null, () => { if (sb != null) sb.TestWinAnimation(PlayerTeam.Red, false); }));
-            winGrid.Add(MakeTestButton("RED SHUTOUT", null, () => { if (sb != null) sb.TestWinAnimation(PlayerTeam.Red, true); }));
-            winGrid.Add(MakeTestButton("HIDE WIN BANNER", null, () => { if (sb != null) sb.TestHideWinAnimation(); }));
+            winGrid.Add(MakeTestButton("BLUE WIN", null, () => { var sb = sbRef(); if (sb != null) sb.TestWinAnimation(PlayerTeam.Blue, false); }));
+            winGrid.Add(MakeTestButton("BLUE SHUTOUT", null, () => { var sb = sbRef(); if (sb != null) sb.TestWinAnimation(PlayerTeam.Blue, true); }));
+            winGrid.Add(MakeTestButton("RED WIN", null, () => { var sb = sbRef(); if (sb != null) sb.TestWinAnimation(PlayerTeam.Red, false); }));
+            winGrid.Add(MakeTestButton("RED SHUTOUT", null, () => { var sb = sbRef(); if (sb != null) sb.TestWinAnimation(PlayerTeam.Red, true); }));
+            winGrid.Add(MakeTestButton("HIDE WIN BANNER", null, () => { var sb = sbRef(); if (sb != null) sb.TestHideWinAnimation(); }));
             wins.Add(winGrid);
 
             // ---- Overtime & shootout ----
@@ -50,12 +56,21 @@ namespace CustomScoreboard.UI
             var otGrid = MakeButtonGrid();
             // The shootout scoreboard has its own mode, so it needs a way to be shown on its own
             // rather than only as the win banner that ends it.
-            otGrid.Add(MakeTestButton("START SHOOTOUT", "Shootout scoreboard", () => { if (sb != null) sb.TestShootoutStart(); }));
-            otGrid.Add(MakeTestButton("BLUE OT WIN", null, () => { if (sb != null) sb.TestOTWin(PlayerTeam.Blue); }));
-            otGrid.Add(MakeTestButton("RED OT WIN", null, () => { if (sb != null) sb.TestOTWin(PlayerTeam.Red); }));
-            otGrid.Add(MakeTestButton("BLUE SHOOTOUT WIN", null, () => { if (sb != null) sb.TestShootoutWin(PlayerTeam.Blue); }));
-            otGrid.Add(MakeTestButton("RED SHOOTOUT WIN", null, () => { if (sb != null) sb.TestShootoutWin(PlayerTeam.Red); }));
+            otGrid.Add(MakeTestButton("BLUE OT WIN", null, () => { var sb = sbRef(); if (sb != null) sb.TestOTWin(PlayerTeam.Blue); }));
+            otGrid.Add(MakeTestButton("RED OT WIN", null, () => { var sb = sbRef(); if (sb != null) sb.TestOTWin(PlayerTeam.Red); }));
+            otGrid.Add(MakeTestButton("BLUE SHOOTOUT WIN", null, () => { var sb = sbRef(); if (sb != null) sb.TestShootoutWin(PlayerTeam.Blue); }));
+            otGrid.Add(MakeTestButton("RED SHOOTOUT WIN", null, () => { var sb = sbRef(); if (sb != null) sb.TestShootoutWin(PlayerTeam.Red); }));
             ot.Add(otGrid);
+
+            // ---- Meme mode ----
+            //
+            // A corner hit is the one event in the mod nobody can produce on demand - waiting for
+            // one is the joke - so the only way to check the clip half is to fire it by hand.
+            var memeTests = AddCfgSection(container, "Meme mode");
+            var memeGrid = MakeButtonGrid();
+            memeGrid.Add(MakeTestButton("CORNER HIT", "Plays a random clip",
+                () => { var sb = sbRef(); if (sb != null) sb.TestMemeCorner(); }));
+            memeTests.Add(memeGrid);
 
             // ---- Chat commands ----
             var commands = AddCfgSection(container, "Chat commands",

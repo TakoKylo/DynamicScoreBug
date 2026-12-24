@@ -361,6 +361,9 @@ namespace CustomScoreboard.UI
         private static System.Reflection.MethodInfo _trcGetStats;
         private static System.Reflection.FieldInfo _trcShotsField;
 
+        /// <summary>The single argument GetStats takes, reused across the roster sweep.</summary>
+        private static readonly object[] _trcArgs = new object[1];
+
         private void UpdateStatsFromToastersRink()
         {
             try
@@ -380,7 +383,11 @@ namespace CustomScoreboard.UI
                     if (player == null) continue;
                     string steamId = player.SteamId;
                     if (string.IsNullOrEmpty(steamId)) continue;
-                    var entry = _trcGetStats.Invoke(null, new object[] { steamId });
+
+                    // One argument array for the whole sweep rather than one per player: this
+                    // runs over the full roster every five seconds for the length of a match.
+                    _trcArgs[0] = steamId;
+                    var entry = _trcGetStats.Invoke(null, _trcArgs);
                     if (entry == null) continue; // no stats for this player yet
 
                     if (_trcShotsField == null)
@@ -436,7 +443,11 @@ namespace CustomScoreboard.UI
                 ReadDoubleStatsField(GetPrivateStaticField(statsType, "_timeOnIceSeconds"), playerTimeOnIce, "TimeOnIce");
                 ReadSavePercField(GetPrivateStaticField(statsType, "_savePerc"));
 
-                DebugLog($"Updated stats from Stats mod - SOG: {playerSOG.Count}, Saves: {goalieSaveStats.Count}, Hits: {playerHits.Count}, Passes: {playerPasses.Count}, PlusMinus: {playerPlusMinus.Count}, TOI: {playerTimeOnIce.Count}");
+                // Gated at the call site, not inside DebugLog: an interpolated string is built
+                // before the call is made, so a line that is switched off still costs the
+                // formatting of six counts every capture.
+                if (config != null && config.enableDebugLogs)
+                    DebugLog($"Updated stats from Stats mod - SOG: {playerSOG.Count}, Saves: {goalieSaveStats.Count}, Hits: {playerHits.Count}, Passes: {playerPasses.Count}, PlusMinus: {playerPlusMinus.Count}, TOI: {playerTimeOnIce.Count}");
             }
             catch (System.Exception ex)
             {
@@ -507,15 +518,29 @@ namespace CustomScoreboard.UI
                 var dict = UnwrapLockDictionary(field);
                 if (dict == null) return;
                 // goalieSaveStats is also written by the log-monitor thread under lock(playerHits).
+                // Every value in the dictionary has the same type, so the two fields on it are
+                // resolved on the first entry and reused for the rest - they used to be looked
+                // up again for every goalie, every capture.
+                System.Reflection.FieldInfo savesField = null;
+                System.Reflection.FieldInfo shotsField = null;
+                System.Type resolvedFor = null;
+
                 lock (playerHits)
                 {
                     foreach (System.Collections.DictionaryEntry entry in dict)
                     {
+                        if (entry.Value == null) continue;
+
                         // Value is ValueTuple<int, int> with named fields (Saves, Shots) — try named, fall back to Item1/Item2.
                         var tupleType = entry.Value.GetType();
-                        var savesField = tupleType.GetField("Saves") ?? tupleType.GetField("Item1");
-                        var shotsField = tupleType.GetField("Shots") ?? tupleType.GetField("Item2");
+                        if (tupleType != resolvedFor)
+                        {
+                            resolvedFor = tupleType;
+                            savesField = tupleType.GetField("Saves") ?? tupleType.GetField("Item1");
+                            shotsField = tupleType.GetField("Shots") ?? tupleType.GetField("Item2");
+                        }
                         if (savesField == null || shotsField == null) continue;
+
                         int saves = Convert.ToInt32(savesField.GetValue(entry.Value));
                         int shots = Convert.ToInt32(shotsField.GetValue(entry.Value));
                         goalieSaveStats[entry.Key.ToString()] = (saves, shots);
