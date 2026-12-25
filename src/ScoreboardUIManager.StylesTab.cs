@@ -153,6 +153,14 @@ namespace CustomScoreboard.UI
             AddSliderRow(position, "SCALE", "Overall size multiplier",
                 c.scoreboardScale, 0.3f, 3.0f, v => c.scoreboardScale = v, SaveAndReposition);
 
+            position.Add(MakeToggleRow("ABOVE THE CHAT",
+                "Draw the scorebug over the chat where the two overlap, instead of under it. "
+                + "Menus and windows still open over the scorebug, and it never takes a click",
+                c.aboveChat, value => { c.aboveChat = value; SaveAndRebuildScoreboard(); }));
+            position.Add(MakeToggleRow("ABOVE THE MINIMAP",
+                "Draw the scorebug over the minimap where the two overlap, instead of under it",
+                c.aboveMinimap, value => { c.aboveMinimap = value; SaveAndRebuildScoreboard(); }));
+
             // ---- Popups ----
             var popups = AddCfgSection(container, "Popups",
                 "Shot speed, save %, lineup and the summaries all slide out from behind the "

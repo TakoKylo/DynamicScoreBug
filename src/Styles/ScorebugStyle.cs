@@ -34,8 +34,12 @@ namespace CustomScoreboard.UI
         TeamLogos,
         /// <summary>A SHOTS readout per team.</summary>
         Shots,
-        /// <summary>Team fills wide enough for a left-to-right gradient to read.</summary>
+        /// <summary>Team fills big enough for a gradient to read.</summary>
         Gradients,
+        /// <summary>A score on a darker shade of the team's colour, for SCORE BLOCK SHADE.</summary>
+        ScoreShade,
+        /// <summary>A plate that fades out at its ends, for END FADE.</summary>
+        EndFade,
         /// <summary>Full team names rather than three-letter abbreviations.</summary>
         TeamNames,
         /// <summary>
@@ -314,36 +318,28 @@ namespace CustomScoreboard.UI
             var poly = element as ScorebugPoly;
             if (poly != null) { poly.Repaint(Faded(fill, c), Faded(border, c)); return; }
 
-            element.style.backgroundColor = Faded(fill, c);
+            // A gradient covers the block, and one that runs out to see-through has to have
+            // nothing behind it.
+            var gradient = GradientOn(element);
+            if (gradient != null) gradient.style.opacity = Mathf.Clamp01(c.scoreboardOpacity);
+            element.style.backgroundColor = gradient != null ? Color.clear : Faded(fill, c);
 
             Color faded = Faded(border, c);
             element.style.borderTopColor = faded;
             element.style.borderBottomColor = faded;
             element.style.borderLeftColor = faded;
             element.style.borderRightColor = faded;
-
-            FadeGradient(element, c);
         }
 
-        /// <summary>
-        /// Fades a block's gradient along with the block, if it has one. Without this, SCOREBOARD
-        /// OPACITY moved and the two team fills did not: the strips are drawn fully opaque so they
-        /// cannot show through one another, and they cover the faded background underneath them.
-        /// The league strip, the period and the clock faded correctly all along, which is what
-        /// made it read as the slider half-working rather than as the gradient.
-        /// </summary>
-        private static void FadeGradient(VisualElement element, ScoreboardConfig c)
+        /// <summary>The gradient drawn over a rectangular block, if it has one.</summary>
+        internal static ScorebugGradientFill GradientOn(VisualElement element)
         {
-            if (element == null || c == null) return;
             for (int i = 0; i < element.childCount; i++)
             {
-                VisualElement child = element[i];
-                if (child != null && child.name == GradientFillName)
-                {
-                    child.style.opacity = Mathf.Clamp01(c.scoreboardOpacity);
-                    return;
-                }
+                var fill = element[i] as ScorebugGradientFill;
+                if (fill != null) return fill;
             }
+            return null;
         }
 
         /// <summary>
@@ -410,16 +406,6 @@ namespace CustomScoreboard.UI
         /// number and be clipped back to it.
         /// </summary>
         public const string LogoChipName = "teamLogoChip";
-
-        /// <summary>
-        /// The name the run of gradient strips is wrapped in. <see cref="Paint"/> finds it there
-        /// and fades it with the block it fills: each strip is drawn fully opaque so the strips
-        /// cannot show through one another, which also meant they sat over the block's own faded
-        /// background and SCOREBOARD OPACITY did nothing at all to a team fill with a gradient on
-        /// it - while the league strip, the period and the clock, which have no gradient, faded as
-        /// they should. Fading the wrapper fades the whole run at once.
-        /// </summary>
-        public const string GradientFillName = "gradientFill";
 
         protected static void TeamLogoArea(ScorebugMetrics m, ScoreboardConfig c, float chip, float room)
         {
@@ -639,6 +625,9 @@ namespace CustomScoreboard.UI
         /// the positioning keeps a small margin off the edge itself, so 0 is as high as the bar
         /// goes rather than half of it off the screen.
         /// </summary>
+        /// <summary>How the two teams are set out, for a gradient that treats them as a pair.</summary>
+        public virtual ScorebugTeams Teams { get { return ScorebugTeams.SideBySide; } }
+
         public virtual float RecommendedX { get { return 50f; } }
         public virtual float RecommendedY { get { return 0f; } }
         public virtual float RecommendedScale { get { return 1.5f; } }
@@ -807,18 +796,21 @@ namespace CustomScoreboard.UI
         /// The counterpart of a <see cref="Box"/> with <see cref="Border"/> and
         /// <see cref="MaybeGradient"/> called on it.
         /// </summary>
-        internal static ScorebugPoly TeamShape(ScorebugBuildContext ctx, List<Vector2> corners, bool blue)
+        /// <param name="area">What the gradient runs across, when that is more than this one shape.</param>
+        internal static ScorebugPoly TeamShape(ScorebugBuildContext ctx, List<Vector2> corners, bool blue, Rect? area = null)
         {
             var c = ctx.Config;
             var shape = new ScorebugPoly(corners, Faded(blue ? ctx.BlueTeamColor : ctx.RedTeamColor, c));
-            if (c.enableGradients)
-                shape.SetGradient(
-                    Faded(Hex(blue ? c.blueGradientLeftColorHex : c.redGradientLeftColorHex,
-                        blue ? new Color(0.15f, 0.35f, 0.75f) : new Color(0.85f, 0.15f, 0.15f)), c),
-                    Faded(Hex(blue ? c.blueGradientRightColorHex : c.redGradientRightColorHex,
-                        blue ? new Color(0.12f, 0.23f, 0.54f) : new Color(0.6f, 0.11f, 0.11f)), c));
+            shape.SetGradient(TeamGradient(c, blue), area ?? Around(corners));
             shape.SetBorder(c.borderWidth, Faded(TeamEdge(c, blue), c));
             return shape;
+        }
+
+        private static Rect Around(List<Vector2> corners)
+        {
+            Vector2 low = corners[0], high = corners[0];
+            foreach (Vector2 p in corners) { low = Vector2.Min(low, p); high = Vector2.Max(high, p); }
+            return new Rect(low, high - low);
         }
 
         /// <summary>A team's border colour.</summary>
@@ -1159,85 +1151,26 @@ namespace CustomScoreboard.UI
             return chip;
         }
 
-        /// <summary>
-        /// A left-to-right gradient across a section, drawn as a run of strips because UI Toolkit
-        /// has no gradient fill: one strip per pixel of the section, each 2px wide so they
-        /// overlap. Two strips minimum, so t below can never divide by zero on a hairline chip.
-        ///
-        /// This is the mod's most expensive piece of UI - a gradient on both teams builds one
-        /// VisualElement per pixel per section on every rebuild, and a rebuild happens on every
-        /// colour change. A coarser step would cost less and look the same, but the classic
-        /// layout has to stay pixel-identical across this change, so the step stays at 1 for
-        /// every style rather than splitting the maths in two. No style here draws a chip wider
-        /// than classic's 280, so none of them makes the cost worse. Worth replacing with a real
-        /// gradient fill if it ever shows up in a frame-time profile.
-        /// </summary>
-        /// <param name="c">
-        /// The config, so the run starts at the configured opacity. Without it the gradient is
-        /// drawn solid and SCOREBOARD OPACITY only reaches it the next time the slider moves -
-        /// a bar built at 50% came up with opaque team fills and faded everything else.
-        /// </param>
-        public static void Gradient(VisualElement section, float sectionWidth, Color left, Color right,
-            ScoreboardConfig c = null)
+        /// <summary>One team's gradient as the config has it, or null for a plain fill.</summary>
+        internal static ScorebugGradient TeamGradient(ScoreboardConfig c, bool blue)
         {
-            // The strips live in a fill of their own rather than going straight into the section.
-            //
-            // Each strip is placed by an absolute `left`, and Yoga reads a position on an absolute
-            // child as an offset from its parent's LEADING edge - which on a row laid out in
-            // reverse is the right-hand one. Dropped straight into a RowReverse block the whole
-            // gradient came out mirrored, which is why the mirrored styles could not simply
-            // reverse their rows. Inside a fill of its own the strips never see the block's flex
-            // direction at all.
-            //
-            // It also leaves the block holding one child instead of several hundred, which is what
-            // makes the child order of these rows readable - and child order is paint order, so it
-            // is what decides whether a crest spilling out of its chip goes behind the team name
-            // or over it.
-            var fill = new VisualElement();
-            fill.name = GradientFillName;
-            fill.style.position = Position.Absolute;
-            fill.style.left = 0;
-            fill.style.top = 0;
-            fill.style.right = 0;
-            fill.style.bottom = 0;
-            fill.pickingMode = PickingMode.Ignore;
-            if (c != null) fill.style.opacity = Mathf.Clamp01(c.scoreboardOpacity);
-            section.Add(fill);
-
-            int stripCount = Mathf.Max(2, Mathf.RoundToInt(sectionWidth));
-            for (int i = 0; i < stripCount; i++)
-            {
-                var strip = new VisualElement();
-                strip.style.position = Position.Absolute;
-                strip.style.left = i;
-                strip.style.width = 2;
-                // Stretched between top and bottom rather than given a height of 100%. The fill
-                // around these gets its own height by being stretched too, and a percentage
-                // resolved against a parent that has no height of its own is a question with no
-                // good answer; two defined edges is one.
-                strip.style.top = 0;
-                strip.style.bottom = 0;
-
-                float t = i / (float)(stripCount - 1);
-                Color color = Color.Lerp(left, right, t);
-                color.a = 1f;
-                strip.style.backgroundColor = color;
-                fill.Add(strip);
-            }
+            return c == null ? null : ScorebugGradient.For(c, blue, ScorebugStyleRegistry.Resolve(c.styleId).Teams);
         }
 
-        /// <summary>The gradient for a team section, if the config asks for one.</summary>
-        public static void MaybeGradient(VisualElement section, float width, ScoreboardConfig c, bool blue)
+        /// <summary>
+        /// The gradient over a team's block, if the config asks for one. Add it before anything
+        /// that goes on top of it.
+        ///
+        /// It is a child of the block, stretched inside its border, so a block that lays its row
+        /// out in reverse does not turn it round, and Overflow.Hidden cuts it to the corners. The
+        /// block's own background goes, so that nothing shows from behind it - see Paint.
+        /// </summary>
+        public static void MaybeGradient(VisualElement section, ScoreboardConfig c, bool blue)
         {
-            if (c == null || !c.enableGradients) return;
-            if (blue)
-                Gradient(section, width,
-                    Hex(c.blueGradientLeftColorHex, new Color(0.15f, 0.35f, 0.75f)),
-                    Hex(c.blueGradientRightColorHex, new Color(0.12f, 0.23f, 0.54f)), c);
-            else
-                Gradient(section, width,
-                    Hex(c.redGradientLeftColorHex, new Color(0.85f, 0.15f, 0.15f)),
-                    Hex(c.redGradientRightColorHex, new Color(0.6f, 0.11f, 0.11f)), c);
+            var gradient = TeamGradient(c, blue);
+            if (gradient == null) return;
+            section.style.backgroundColor = Color.clear;
+            section.Add(new ScorebugGradientFill(gradient, Mathf.Clamp01(c.scoreboardOpacity)));
         }
     }
 }

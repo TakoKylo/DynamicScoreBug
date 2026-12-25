@@ -47,6 +47,7 @@ namespace CustomScoreboard.UI
                 case ScorebugFeature.TimeBoxWidth:
                 case ScorebugFeature.TeamLogos:
                 case ScorebugFeature.Gradients:
+                case ScorebugFeature.ScoreShade:
                 case ScorebugFeature.Shots:
                     return true;
                 default:
@@ -164,16 +165,24 @@ namespace CustomScoreboard.UI
             return count;
         }
 
+        /// <summary>A team's whole end of the bar, crest and score, which one gradient runs across.</summary>
+        private static Rect TeamEnd(float w, bool blue)
+        {
+            const float length = CrestWidth + ScoreWidth + Lean;
+            return new Rect(blue ? 0f : w - length, 0f, length, Height);
+        }
+
         /// <summary>The end of the bar: the team's colour, and its crest cut off by the block's edges.</summary>
         private static VisualElement CrestBlock(ScorebugBuildContext ctx, ScorebugParts parts, bool blue)
         {
             var m = ctx.Metrics;
             float w = m.Width;
             // Under the score block by the whole of its lean, so there is no gap along the join.
-            float inner = CrestWidth + Lean;
+            // Not with a gradient, which can be see-through there: the light line covers the join.
+            float inner = CrestWidth + Lean, top = ctx.Config.enableGradients ? CrestWidth : inner;
             var block = TeamShape(ctx, blue
-                ? Corners(0f, 0f, inner, 0f, inner, Height, Slant, Height)
-                : Corners(w - inner, 0f, w, 0f, w - Slant, Height, w - inner, Height), blue);
+                ? Corners(0f, 0f, top, 0f, inner, Height, Slant, Height)
+                : Corners(w - top, 0f, w, 0f, w - Slant, Height, w - inner, Height), blue, TeamEnd(w, blue));
 
             // Centred on what is left of the block once its slant is taken off one side and the
             // score block's lean off the other.
@@ -189,6 +198,7 @@ namespace CustomScoreboard.UI
 
         /// <summary>
         /// The score, on a darker shade of the team's colour, with a light line down either side.
+        /// SCORE BLOCK SHADE is how much darker: at 0 the crest's block runs straight on under it.
         /// </summary>
         private static VisualElement ScoreBlock(ScorebugBuildContext ctx, ScorebugParts parts, bool blue)
         {
@@ -199,11 +209,14 @@ namespace CustomScoreboard.UI
             var layer = At(new VisualElement(), 0f, 0f, 0f, 0f);
             layer.pickingMode = PickingMode.Ignore;
 
-            Color shade = Color.Lerp(blue ? ctx.BlueTeamColor : ctx.RedTeamColor, Color.black, 0.4f);
+            float darker = Mathf.Clamp01(c.scoreBlockShade / 100f);
+            Color shade = Color.Lerp(blue ? ctx.BlueTeamColor : ctx.RedTeamColor, Color.black, darker);
             shade.a = 1f;
             var plate = new ScorebugPoly(blue
                 ? Corners(near, 0f, far, 0f, far + Lean, Height, near + Lean, Height)
                 : Corners(w - far, 0f, w - near, 0f, w - near - Lean, Height, w - far - Lean, Height), shade);
+            var gradient = TeamGradient(c, blue);
+            if (gradient != null) plate.SetGradient(gradient.Shaded(darker), TeamEnd(w, blue));
             plate.style.opacity = Mathf.Clamp01(c.scoreboardOpacity);
             parts.Trim.Add(plate);
             layer.Add(plate);

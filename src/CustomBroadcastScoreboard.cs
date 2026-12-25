@@ -518,6 +518,8 @@ namespace CustomScoreboard.UI
                     leagueLogo.RemoveFromHierarchy();
                 }
                 
+                _layer.Release();
+
                 // Restore base game scoreboard UI
                 RestoreBaseGameUI();
 
@@ -635,6 +637,9 @@ namespace CustomScoreboard.UI
         /// </summary>
         private VisualElement _displayHost;
 
+        // Holds the bug over the chat or the minimap, when the config asks for that.
+        private readonly ScorebugLayer _layer = new ScorebugLayer();
+
         /// <summary>True while the preview window has the scorebug.</summary>
         public bool IsLentOut { get { return _displayHost != null; } }
 
@@ -722,6 +727,11 @@ namespace CustomScoreboard.UI
 
             VisualElement root = GetRootVisualElement();
             if (root == null) return;
+
+            if (config != null && (config.aboveChat || config.aboveMinimap)
+                && _layer.Place(scoreboardContainer, root, config.aboveChat, config.aboveMinimap)) return;
+            _layer.Release();
+
             // First child, not last: see the note in CreateCustomScoreboard.
             if (scoreboardContainer.parent != root) root.Insert(0, scoreboardContainer);
             else if (root.IndexOf(scoreboardContainer) != 0)
@@ -805,6 +815,7 @@ namespace CustomScoreboard.UI
                 scoreboardContainer.RemoveFromHierarchy();
                 DebugLog("[CustomScoreboard] Removed scoreboard container from hierarchy");
             }
+            _layer.Release();
             if (leagueLogo != null && leagueLogo.parent != null)
             {
                 leagueLogo.RemoveFromHierarchy();

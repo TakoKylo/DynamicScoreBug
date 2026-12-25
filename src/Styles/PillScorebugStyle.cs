@@ -207,7 +207,7 @@ namespace CustomScoreboard.UI
             chip.style.paddingRight = 6;
             // Square here; the capsule's rounds are applied by Build, to whichever elements end
             // up first and last in the row.
-            MaybeGradient(chip, ChipWidth, c, blue);
+            MaybeGradient(chip, c, blue);
 
             var logoChip = CrestChip(ctx, parts, blue);
 

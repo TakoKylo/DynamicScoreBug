@@ -22,8 +22,8 @@
 
     The clips are written to the repository's gitignored memeclips folder, which the build copies
     next to the DLL and the mod installs on first run, so a pack reaches the game the same way the
-    logos do. They are still NOT part of the repository and must not go into a release: they are
-    built from somebody else's video, so keep them local.
+    logos do. They are not kept in the repository. The default video is WooX's green screen pack,
+    whose description lets anyone subscribed to the channel use it; check the terms of any other.
 
 .PARAMETER Url
     The source video. Defaults to the MLG green-screen pack meme mode was built against.
@@ -33,8 +33,7 @@
     next to the DLL, and which the mod then installs into the Puck config folder on first run.
     Building a pack and rebuilding the mod is therefore all it takes to install one.
 
-    That folder is gitignored, so the clips stay out of the repository. They are cut from
-    somebody else's video: keep them local and leave them out of any release.
+    That folder is gitignored, so the clips stay out of the repository.
 
     Pass the Puck config folder directly if you would rather skip the build step:
     config\ModHub\Scoreboard\memeclips under the game's install.

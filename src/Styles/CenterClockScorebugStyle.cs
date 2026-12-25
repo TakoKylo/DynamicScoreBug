@@ -136,11 +136,11 @@ namespace CustomScoreboard.UI
             // spills sideways and is cut by this block instead, the way classic's has always been
             // cut by the team section. Added last, as it was on red, that spill painted over the
             // abbreviation and the score on one side of the bug while sitting behind them on the
-            // other. The row reverses; the gradient does not, because its strips are in a fill of
-            // their own - see ScorebugStyle.Gradient.
+            // other. The row reverses; the gradient does not, because its fill is an element
+            // of its own - see ScorebugGradientFill.
             chip.style.flexDirection = blue ? FlexDirection.Row : FlexDirection.RowReverse;
             chip.style.justifyContent = Justify.FlexStart;
-            chip.style.overflow = Overflow.Hidden; // clips the gradient strips to the rounded corner
+            chip.style.overflow = Overflow.Hidden; // clips the gradient to the rounded corner
             if (blue)
             {
                 chip.style.borderTopLeftRadius = Corner;
@@ -153,7 +153,7 @@ namespace CustomScoreboard.UI
             }
             Border(chip, c, Hex(blue ? c.blueBorderColorHex : c.redBorderColorHex,
                 blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f)));
-            MaybeGradient(chip, TeamWidth, c, blue);
+            MaybeGradient(chip, c, blue);
 
             var logoChip = CrestChip(ctx, parts, blue);
 

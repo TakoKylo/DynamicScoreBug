@@ -126,8 +126,8 @@ namespace CustomScoreboard.UI
         /// off, or that the v3 or v12 migration switched off, pushed nothing this session, and
         /// reaching into a neighbouring mod on startup because of a flag in a file is the one
         /// thing this integration refuses to do. That leaves one stuck case - sync already off,
-        /// values already pushed, no transition left to catch - and GIVE COLORS BACK TO TRL on
-        /// the General tab is the button for it.
+        /// values already pushed, no transition left to catch - and switching the sync on and off
+        /// again gets out of it.
         /// </remarks>
         private void SyncToToasterReskinLoader(ScoreboardConfig cfg)
         {

@@ -166,7 +166,7 @@ namespace CustomScoreboard.UI
             block.style.flexDirection = FlexDirection.Column;
             block.style.overflow = Overflow.Hidden;
             Border(block, c, TeamEdge(c, blue));
-            MaybeGradient(block, TeamWidth, c, blue);
+            MaybeGradient(block, c, blue);
 
             // The crest behind the numbers, faded far enough back for them to be read over it.
             if (HasCrests(c))

@@ -26,24 +26,28 @@ namespace CustomScoreboard.UI
         private readonly List<Vector2> _outline = new List<Vector2>();
         private float _ring;
 
-        // Left and right rather than one colour: a team's gradient, and the ends that fade away.
-        private Color _left, _right;
+        private Color _fill;
         private Color _border;
         private float _borderWidth;
-        private bool _gradient;
+        // What is left of the fill at either end, for the ones that fade away.
         private float _fadeLeft = 1f, _fadeRight = 1f;
+        private ScorebugGradient _gradient;
+        private Rect _gradientArea;
+        private Vector2 _corner;
         private Texture2D _picture;
         private Color _pictureTint;
         private Vector2 _pictureSize;
 
         /// <summary>What it is filled with, for reading text against - see ScorebugTextOutline.</summary>
-        public Color Fill { get { return _left; } }
+        public Color Fill { get { return _fill; } }
+
+        /// <summary>The fade drawn in place of that, if there is one.</summary>
+        public ScorebugGradient Gradient { get { return _gradient; } }
 
         /// <param name="outline">The corners, clockwise, in the parent's coordinates.</param>
         public ScorebugPoly(List<Vector2> outline, Color fill)
         {
-            _left = fill;
-            _right = fill;
+            _fill = fill;
             pickingMode = PickingMode.Ignore;
             style.position = Position.Absolute;
             SetOutline(outline, 0f);
@@ -75,29 +79,33 @@ namespace CustomScoreboard.UI
             }
 
             _outline.Clear();
-            var corner = new Vector2(left - grow, top - grow);
-            foreach (Vector2 p in outline) _outline.Add(p - corner);
+            _corner = new Vector2(left - grow, top - grow);
+            foreach (Vector2 p in outline) _outline.Add(p - _corner);
 
-            style.left = corner.x;
-            style.top = corner.y;
+            style.left = _corner.x;
+            style.top = _corner.y;
             style.width = right - left + grow * 2f;
             style.height = bottom - top + grow * 2f;
         }
 
         public void SetFill(Color fill)
         {
-            _left = fill;
-            _right = fill;
-            _gradient = false;
+            _fill = fill;
+            _gradient = null;
             MarkDirtyRepaint();
         }
 
-        /// <summary>One colour at the left end running to another at the right.</summary>
-        public void SetGradient(Color left, Color right)
+        /// <summary>
+        /// Fills it with a fade instead of one colour. The fill it had still says how solid.
+        /// </summary>
+        /// <param name="area">
+        /// What the fade runs across, in the same coordinates as the corners. Two shapes given the
+        /// same area carry one fade between them.
+        /// </param>
+        public void SetGradient(ScorebugGradient gradient, Rect area)
         {
-            _left = left;
-            _right = right;
-            _gradient = true;
+            _gradient = gradient;
+            _gradientArea = area;
             MarkDirtyRepaint();
         }
 
@@ -135,13 +143,12 @@ namespace CustomScoreboard.UI
         }
 
         /// <summary>
-        /// Repaints the fill and the border, for SCOREBOARD OPACITY. A gradient keeps its own two
+        /// Repaints the fill and the border, for SCOREBOARD OPACITY. A gradient keeps its own
         /// colours and takes only the new opacity.
         /// </summary>
         public void Repaint(Color fill, Color border)
         {
-            if (_gradient) { _left.a = fill.a; _right.a = fill.a; }
-            else { _left = fill; _right = fill; }
+            _fill = fill;
             _border = border;
             MarkDirtyRepaint();
         }
@@ -153,19 +160,28 @@ namespace CustomScoreboard.UI
 
             if (_ring > 0f)
             {
-                Band(context, new[] { -half, half, _ring - half, _ring + half }, _left);
+                Band(context, new[] { -half, half, _ring - half, _ring + half }, _fill);
                 return;
             }
 
             // The middle, and a skirt round it running out to nothing.
-            int n = _outline.Count;
-            var mesh = context.Allocate(n * 2, (n - 2) * 3 + n * 6);
             List<Vector2> inner = Grown(-half);
             List<Vector2> outer = Grown(half);
-            for (int i = 0; i < n; i++) Put(mesh, inner[i], FillAt(inner[i].x, 1f));
-            for (int i = 0; i < n; i++) Put(mesh, outer[i], FillAt(outer[i].x, 0f));
-            for (int i = 1; i < n - 1; i++) Triangle(mesh, 0, i, i + 1);
-            for (int i = 0; i < n; i++) Quad(mesh, n + i, n + (i + 1) % n, (i + 1) % n, i);
+            if (_gradient != null)
+            {
+                var area = new Rect(_gradientArea.position - _corner, _gradientArea.size);
+                _gradient.Fill(context, inner, area, _fill.a);
+                _gradient.Skirt(context, inner, outer, area, _fill.a);
+            }
+            else
+            {
+                int n = _outline.Count;
+                var mesh = context.Allocate(n * 2, (n - 2) * 3 + n * 6);
+                for (int i = 0; i < n; i++) Put(mesh, inner[i], FillAt(inner[i].x, 1f));
+                for (int i = 0; i < n; i++) Put(mesh, outer[i], FillAt(outer[i].x, 0f));
+                for (int i = 1; i < n - 1; i++) Triangle(mesh, 0, i, i + 1);
+                for (int i = 0; i < n; i++) Quad(mesh, n + i, n + (i + 1) % n, (i + 1) % n, i);
+            }
 
             if (_picture != null) DrawPicture(context, inner);
 
@@ -203,7 +219,7 @@ namespace CustomScoreboard.UI
         }
 
         /// <summary>What is left of a convex shape on the side of a line where this is positive.</summary>
-        private static List<Vector2> Cut(List<Vector2> shape, System.Func<Vector2, float> side)
+        internal static List<Vector2> Cut(List<Vector2> shape, System.Func<Vector2, float> side)
         {
             var kept = new List<Vector2>(shape.Count + 1);
             for (int i = 0; i < shape.Count; i++)
@@ -243,7 +259,7 @@ namespace CustomScoreboard.UI
         {
             float width = resolvedStyle.width;
             float t = width > 0f ? Mathf.Clamp01(x / width) : 0f;
-            Color c = Color.Lerp(_left, _right, t);
+            Color c = _fill;
             c.a *= Mathf.Lerp(_fadeLeft, _fadeRight, t) * solid;
             return c;
         }
@@ -270,19 +286,19 @@ namespace CustomScoreboard.UI
             return new Vector2(along.y, -along.x);
         }
 
-        private static void Put(MeshWriteData mesh, Vector2 at, Color color)
+        internal static void Put(MeshWriteData mesh, Vector2 at, Color color)
         {
             mesh.SetNextVertex(new Vertex { position = new Vector3(at.x, at.y, Vertex.nearZ), tint = color });
         }
 
-        private static void Triangle(MeshWriteData mesh, int a, int b, int c)
+        internal static void Triangle(MeshWriteData mesh, int a, int b, int c)
         {
             mesh.SetNextIndex((ushort)a);
             mesh.SetNextIndex((ushort)b);
             mesh.SetNextIndex((ushort)c);
         }
 
-        private static void Quad(MeshWriteData mesh, int a, int b, int c, int d)
+        internal static void Quad(MeshWriteData mesh, int a, int b, int c, int d)
         {
             Triangle(mesh, a, b, c);
             Triangle(mesh, a, c, d);

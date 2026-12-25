@@ -137,7 +137,9 @@ namespace CustomScoreboard.UI
                 // Lent to the PREVIEW window, so its parent is deliberately not the root. Without
                 // this the check below reads that as a UI reload and rebuilds on every call.
                 if (IsLentOut) return;
-                if (scoreboardContainer != null && scoreboardContainer.parent == root) return;
+                // Anywhere under it: straight in the root, or in ScorebugLayer's place among the
+                // game's views.
+                if (scoreboardContainer != null && root.Contains(scoreboardContainer)) return;
 
                 DebugLog("[CustomScoreboard] UI root changed - rebuilding scorebug");
                 RefreshScoreboardUI();

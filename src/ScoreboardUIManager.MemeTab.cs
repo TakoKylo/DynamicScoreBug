@@ -189,10 +189,10 @@ namespace CustomScoreboard.UI
 
             meme.Add(MakeNoteRow(
                 "Clips are WebM files with a real alpha channel - the green is keyed out once, up front, "
-                + "rather than every frame in the game. Nothing ships in the folder: build a pack with "
-                + "tools/build-memeclips.ps1 in the mod's source, which takes a green-screen video, keys it "
-                + "with ffmpeg, cuts it into clips and writes them here. Any other keyed WebM you drop in "
-                + "is picked up too. RESCAN re-reads the folder without restarting the game.",
+                + "rather than every frame in the game. The clips that come with the mod are cut "
+                + "from WooX's green screen pack. tools/build-memeclips.ps1 in the mod's source builds more: "
+                + "it takes a green-screen video, keys it with ffmpeg, cuts it into clips and writes them "
+                + "here. Any other keyed WebM you drop in is picked up too. RESCAN re-reads the folder without restarting the game.",
                 "meme clips folder rescan webm alpha ffmpeg green screen dvd"));
         }
 

@@ -63,6 +63,8 @@ namespace CustomScoreboard.UI
         // either side of it, and the whole of that would be mostly empty.
         private static float Clock(ScoreboardConfig c) { return Mathf.Max(60f, c.timeBoxWidth * 0.6f); }
 
+        public override ScorebugTeams Teams { get { return ScorebugTeams.Rows; } }
+
         public override ScorebugMetrics Metrics(ScoreboardConfig config)
         {
             var c = config ?? new ScoreboardConfig();
@@ -136,7 +138,7 @@ namespace CustomScoreboard.UI
             row.style.overflow = Overflow.Hidden;
             row.style.paddingLeft = 6f;
             Border(row, c, TeamEdge(c, blue));
-            MaybeGradient(row, RowWidth, c, blue);
+            MaybeGradient(row, c, blue);
 
             row.Add(CrestChip(ctx, parts, blue));
 

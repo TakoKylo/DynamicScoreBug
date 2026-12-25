@@ -154,13 +154,7 @@ namespace CustomScoreboard.UI
             blueSection.style.borderBottomColor = blueBorderColor;
             blueSection.style.borderLeftColor = blueBorderColor;
 
-            // Add gradient overlay for blue section (if enabled)
-            if (c.enableGradients)
-            {
-                Gradient(blueSection, m.BlueWidth,
-                    Hex(c.blueGradientLeftColorHex, new Color(0.15f, 0.35f, 0.75f)),
-                    Hex(c.blueGradientRightColorHex, new Color(0.12f, 0.23f, 0.54f)), c);
-            }
+            MaybeGradient(blueSection, c, true);
 
             // Blue team logo
             AddTeamLogo(blueSection, ctx, parts, true);
@@ -265,13 +259,7 @@ namespace CustomScoreboard.UI
             redSection.style.borderBottomColor = redBorderColor;
             redSection.style.borderRightColor = redBorderColor;
 
-            // Add gradient overlay for red section (if enabled)
-            if (c.enableGradients)
-            {
-                Gradient(redSection, m.RedWidth,
-                    Hex(c.redGradientLeftColorHex, new Color(0.85f, 0.15f, 0.15f)),
-                    Hex(c.redGradientRightColorHex, new Color(0.6f, 0.11f, 0.11f)), c);
-            }
+            MaybeGradient(redSection, c, false);
 
             // Red team logo
             AddTeamLogo(redSection, ctx, parts, false);

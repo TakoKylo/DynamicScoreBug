@@ -175,7 +175,8 @@ namespace CustomScoreboard.UI
             // scorebug has to go in at the bottom of the stack or it covers the game's own UI -
             // menus, the pause screen, chat and every mod panel drew behind it. Nothing the
             // scorebug owns is clickable (every element is PickingMode.Ignore), so there is no
-            // input to lose by putting it at the back.
+            // input to lose by putting it at the back. ABOVE THE CHAT and ABOVE THE MINIMAP lift it
+            // over those two and nothing else - see ScorebugLayer.
             //
             // Through AttachScoreboardToHost rather than straight into the root, because the
             // PREVIEW window borrows the bug while it is open and a rebuild must not snatch it

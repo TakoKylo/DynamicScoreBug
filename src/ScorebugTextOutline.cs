@@ -145,7 +145,7 @@ namespace CustomScoreboard.UI
         /// </summary>
         public static void Apply(Label label, ScoreboardConfig c)
         {
-            Write(label, Backdrop(label), c);
+            Write(label, Backdrop(label, c), c);
         }
 
         /// <summary>
@@ -156,16 +156,18 @@ namespace CustomScoreboard.UI
         {
             if (root == null || !Enabled(c)) return;
             foreach (var label in root.Query<Label>().ToList())
-                Write(label, Backdrop(label), c);
+                Write(label, Backdrop(label, c), c);
         }
 
         /// <summary>
         /// The first fill above this element that is solid enough to be what the glyph is read
         /// against, or null if there is none - a transparent scorebug over the rink, or a fill
-        /// the opacity slider has taken below OpaqueEnough.
+        /// the opacity slider has taken below OpaqueEnough. A gradient counts as whichever of its
+        /// ends the text is hardest to read on, since the text can be anywhere along it.
         /// </summary>
-        private static Color? Backdrop(VisualElement element)
+        private static Color? Backdrop(Label label, ScoreboardConfig c)
         {
+            VisualElement element = label;
             for (VisualElement e = element; e != null; e = e.parent)
             {
                 // The inline value, not the resolved one: this runs before the scorebug is
@@ -173,6 +175,11 @@ namespace CustomScoreboard.UI
                 // Every fill the mod paints is set inline, so there is nothing to miss.
                 // A block that is not a rectangle has its fill drawn rather than set.
                 var poly = e as ScorebugPoly;
+                var fade = ScorebugStyle.GradientOn(e);
+                var gradient = poly != null ? poly.Gradient : fade != null ? fade.Fade : null;
+                if (gradient != null)
+                    return gradient.HardestBehind(TextColor(label),
+                        poly != null ? poly.Fill.a : c != null ? c.scoreboardOpacity : 1f, OpaqueEnough);
                 Color fill = poly != null ? poly.Fill : e.style.backgroundColor.value;
                 if (fill.a >= OpaqueEnough) return fill;
             }

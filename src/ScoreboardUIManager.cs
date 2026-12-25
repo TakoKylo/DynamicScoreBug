@@ -232,9 +232,8 @@ namespace CustomScoreboard.UI
         /// The copy is one-way and never overwrites. A clip the player has deleted on purpose
         /// stays deleted until the folder is cleared, which is the same rule the logos follow.
         ///
-        /// Nothing ships in a release. The clips are cut from somebody else's video, so the
-        /// source folder is gitignored and is empty in a clean clone, and then this does nothing
-        /// at all.
+        /// The source folder is gitignored, so it is empty in a clean clone, and then this does
+        /// nothing at all.
         /// </summary>
         private void EnsureShippedMemeClipsExist()
         {

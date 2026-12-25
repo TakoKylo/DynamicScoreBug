@@ -82,8 +82,8 @@ the sync is off would pin TRL's flags down from the outside, so the user could n
 custom colours on in TRL's own menu. A null `_trlSyncWasOn` does not count as "was on" either: a
 config that *loads* with the sync off pushed nothing this session, and reaching into a neighbouring
 mod on startup because of a flag in a file is the one thing this integration will not do. The stuck
-case that leaves — sync already off, values already pushed, no transition to catch — is what the
-**GIVE COLORS BACK TO TRL** button on the General tab is for.
+case that leaves — sync already off, values already pushed, no transition to catch — is fixed by
+switching the sync on and off again.
 
 Call sites: `CustomBroadcastScoreboard.SyncToToasterReskinLoader`, reached from
 `CreateCustomScoreboard` (on build, which is also how RESET TO DEFAULTS arrives) and

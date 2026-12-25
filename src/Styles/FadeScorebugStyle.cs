@@ -43,6 +43,7 @@ namespace CustomScoreboard.UI
                 case ScorebugFeature.TimeBoxWidth:
                 case ScorebugFeature.TeamLogos:
                 case ScorebugFeature.Gradients:
+                case ScorebugFeature.EndFade:
                 case ScorebugFeature.Shots:
                 case ScorebugFeature.Flip:
                     return true;
@@ -147,7 +148,8 @@ namespace CustomScoreboard.UI
                 ? Corners(left, 0f, left + width + lap, 0f, left + width + lap, ctx.Metrics.Height, left, ctx.Metrics.Height)
                 : Corners(left - lap, 0f, left + width, 0f, left + width, ctx.Metrics.Height, left - lap, ctx.Metrics.Height),
                 plate);
-            end.SetFade(leading ? 0f : 1f, leading ? 1f : 0f);
+            float rest = 1f - Mathf.Clamp01(ctx.Config.endFade / 100f);
+            end.SetFade(leading ? rest : 1f, leading ? 1f : rest);
             ctx.Container.Add(end);
             parts.ExtraPeriodToned.Add(end);
         }
@@ -162,7 +164,7 @@ namespace CustomScoreboard.UI
             block.style.flexDirection = FlexDirection.Row;
             block.style.overflow = Overflow.Hidden;
             Border(block, c, TeamEdge(c, blue));
-            MaybeGradient(block, TeamWidth, c, blue);
+            MaybeGradient(block, c, blue);
 
             // The crest is a watermark behind the abbreviation: there is no room beside it.
             if (HasCrests(c))

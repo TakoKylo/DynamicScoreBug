@@ -101,6 +101,8 @@ namespace CustomScoreboard.UI
             return BlockPadding * 2f + (HasCrests(c) ? CrestRow : 0f) + NameRow + ScoreRow + ShotsRow;
         }
 
+        public override ScorebugTeams Teams { get { return ScorebugTeams.Column; } }
+
         public override ScorebugMetrics Metrics(ScoreboardConfig config)
         {
             var c = config ?? new ScoreboardConfig();
@@ -248,7 +250,7 @@ namespace CustomScoreboard.UI
             block.style.overflow = Overflow.Hidden;
             Border(block, c, Hex(blue ? c.blueBorderColorHex : c.redBorderColorHex,
                 blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f)));
-            MaybeGradient(block, width, c, blue);
+            MaybeGradient(block, c, blue);
 
             if (HasCrests(c))
             {

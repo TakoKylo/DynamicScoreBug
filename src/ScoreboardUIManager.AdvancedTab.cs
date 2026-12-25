@@ -42,10 +42,10 @@ namespace CustomScoreboard.UI
         }
 
         private void AddFeatureSliderRow(UITK.VisualElement card, ScorebugFeature feature, string title,
-            string description, float current, float min, float max, Action<float> set, Action after)
+            string description, float current, float min, float max, Action<float> set, Action after, string format = "0.##")
         {
             AddSliderRow(card, title, FeatureNote(description, feature), current, min, max, set, after,
-                "0.##", StyleHas(feature));
+                format, StyleHas(feature));
         }
 
         private void BuildAdvancedTab(UITK.VisualElement container)
@@ -133,22 +133,42 @@ namespace CustomScoreboard.UI
             AddColorRow(minimap, "BLUE MINIMAP NUMBER COLOR", "Empty = blue text colour", c.blueMinimapNumberColorHex, v => c.blueMinimapNumberColorHex = v, SaveAndApplyLight, true);
             AddColorRow(minimap, "RED MINIMAP NUMBER COLOR", "Empty = red text colour", c.redMinimapNumberColorHex, v => c.redMinimapNumberColorHex = v, SaveAndApplyLight, true);
 
-            // ---- Borders & gradients ----
-            var borders = AddCfgSection(container, "Borders & gradients");
+            // ---- Borders ----
+            var borders = AddCfgSection(container, "Borders");
             AddSliderRow(borders, "BORDER WIDTH", "Outline around every section, in pixels", c.borderWidth, 0f, 10f, v => c.borderWidth = v, SaveAndRebuildScoreboard);
             AddColorRow(borders, "BLUE BORDER COLOR", null, c.blueBorderColorHex, v => c.blueBorderColorHex = v, SaveAndRebuildScoreboard);
             AddColorRow(borders, "RED BORDER COLOR", null, c.redBorderColorHex, v => c.redBorderColorHex = v, SaveAndRebuildScoreboard);
-            borders.Add(MakeToggleRow("ENABLE GRADIENTS",
-                FeatureNote("Fade each team fill between its left and right colours", ScorebugFeature.Gradients),
-                c.enableGradients, value =>
+
+            // ---- Gradients ----
+            var fades = AddCfgSection(container, "Gradients & fades",
+                "A fade across each team's colour, on both teams alike.");
+            fades.Add(MakePickerRow("GRADIENT",
+                FeatureNote("What each team's colour fades into. The first three follow the team colours, so "
+                    + "they suit every preset. My own colors uses the four at the bottom of this section",
+                    ScorebugFeature.Gradients),
+                GradientChoices.LookNames(), GradientChoices.LookName(c), value =>
             {
-                c.enableGradients = value;
+                GradientChoices.PickLook(c, value);
                 SaveAndRebuildScoreboard();
-            }, enabled: StyleHas(ScorebugFeature.Gradients)));
-            AddFeatureColorRow(borders, ScorebugFeature.Gradients, "BLUE GRADIENT LEFT", null, c.blueGradientLeftColorHex, v => c.blueGradientLeftColorHex = v, SaveAndRebuildScoreboard);
-            AddFeatureColorRow(borders, ScorebugFeature.Gradients, "BLUE GRADIENT RIGHT", null, c.blueGradientRightColorHex, v => c.blueGradientRightColorHex = v, SaveAndRebuildScoreboard);
-            AddFeatureColorRow(borders, ScorebugFeature.Gradients, "RED GRADIENT LEFT", null, c.redGradientLeftColorHex, v => c.redGradientLeftColorHex = v, SaveAndRebuildScoreboard);
-            AddFeatureColorRow(borders, ScorebugFeature.Gradients, "RED GRADIENT RIGHT", null, c.redGradientRightColorHex, v => c.redGradientRightColorHex = v, SaveAndRebuildScoreboard);
+            }, StyleHas(ScorebugFeature.Gradients)));
+            fades.Add(MakePickerRow("GRADIENT DIRECTION",
+                FeatureNote("Which way it runs. Towards and away from the middle make the two teams a mirror "
+                    + "image of each other", ScorebugFeature.Gradients),
+                GradientChoices.DirectionNames(), GradientChoices.DirectionName(c.gradientDirection), value =>
+            {
+                c.gradientDirection = GradientChoices.DirectionId(value);
+                SaveAndRebuildScoreboard();
+            }, StyleHas(ScorebugFeature.Gradients)));
+            AddFeatureSliderRow(fades, ScorebugFeature.Gradients, "GRADIENT STRENGTH", "How far it goes: 100 is all the way to black, white, see-through or your second colour", c.gradientStrength, 0f, 100f, v => c.gradientStrength = v, SaveAndRebuildScoreboard, "0");
+            AddFeatureSliderRow(fades, ScorebugFeature.Gradients, "GRADIENT POSITION", "Where along the block the change sits. Lower fades sooner, higher keeps more of the team colour", c.gradientPosition, 0f, 100f, v => c.gradientPosition = v, SaveAndRebuildScoreboard, "0");
+            AddFeatureSliderRow(fades, ScorebugFeature.Gradients, "GRADIENT SOFTNESS", "How gradual the change is: 100 takes the whole block, 0 is a hard line", c.gradientSoftness, 0f, 100f, v => c.gradientSoftness = v, SaveAndRebuildScoreboard, "0");
+            AddFeatureSliderRow(fades, ScorebugFeature.ScoreShade, "SCORE BLOCK SHADE", "How much darker than the team colour the block behind the score is. 0 is the same colour, with or without a gradient", c.scoreBlockShade, 0f, 100f, v => c.scoreBlockShade = v, SaveAndRebuildScoreboard, "0");
+            AddFeatureSliderRow(fades, ScorebugFeature.EndFade, "END FADE", "How much the two ends of the scorebug fade away. 0 keeps them solid", c.endFade, 0f, 100f, v => c.endFade = v, SaveAndRebuildScoreboard, "0");
+            const string ownOnly = "Only used by GRADIENT: My own colors";
+            AddFeatureColorRow(fades, ScorebugFeature.Gradients, "BLUE GRADIENT START", ownOnly, c.blueGradientLeftColorHex, v => c.blueGradientLeftColorHex = v, SaveAndRebuildScoreboard);
+            AddFeatureColorRow(fades, ScorebugFeature.Gradients, "BLUE GRADIENT END", ownOnly, c.blueGradientRightColorHex, v => c.blueGradientRightColorHex = v, SaveAndRebuildScoreboard);
+            AddFeatureColorRow(fades, ScorebugFeature.Gradients, "RED GRADIENT START", ownOnly, c.redGradientLeftColorHex, v => c.redGradientLeftColorHex = v, SaveAndRebuildScoreboard);
+            AddFeatureColorRow(fades, ScorebugFeature.Gradients, "RED GRADIENT END", ownOnly, c.redGradientRightColorHex, v => c.redGradientRightColorHex = v, SaveAndRebuildScoreboard);
 
             // ---- Section styling ----
             var sections = AddCfgSection(container, "Section styling",

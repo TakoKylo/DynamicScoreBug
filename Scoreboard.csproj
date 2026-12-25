@@ -39,9 +39,9 @@
     </None>
 
     <!-- Meme mode's clips, copied next to the DLL the same way the logos are, so a local pack
-         is installed by building rather than by hand. The folder is gitignored and is normally
-         empty: the clips are cut from somebody else's video by tools\build-memeclips.ps1 and
-         are NOT redistributable, so they must never be committed or shipped with a release.
+         is installed by building rather than by hand. The folder is gitignored; the
+         clips are cut from WooX's green screen pack, which its uploader lets people use, by
+         tools\build-memeclips.ps1. They go out with a release if they are in the folder.
          An empty folder matches nothing here and the build carries on. -->
     <None Include="memeclips\*.webm">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>

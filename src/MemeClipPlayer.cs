@@ -10,7 +10,7 @@
 //
 // tools/build-memeclips.ps1 is the one-off that produces those files: it keys a green-screen
 // video with ffmpeg, cuts it into clips, and encodes VP8 with alpha into ScoreboardPaths
-// .MemeClipsDir. Nothing ships in that folder, and an empty one is a fine state to be in - the
+// .MemeClipsDir. A build made without clips leaves that folder empty, which is fine - the
 // bounce runs on its own and this class quietly reports that it has nothing to play.
 //
 // WHY THE VIDEOPLAYER IS BUILT ONCE AND KEPT

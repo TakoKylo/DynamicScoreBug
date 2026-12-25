@@ -274,7 +274,7 @@ namespace CustomScoreboard.UI
             column.style.flexDirection = FlexDirection.Column;
             column.style.overflow = Overflow.Hidden;
             Border(column, c, TeamEdge(c, blue));
-            MaybeGradient(column, width, c, blue);
+            MaybeGradient(column, c, blue);
 
             column.Add(Row(AbbrText(ctx, parts, blue, 24), NameRow));
             if (HasCrests(c))

@@ -228,7 +228,7 @@ namespace CustomScoreboard.UI
             block.style.overflow = Overflow.Hidden;
             Border(block, c, Hex(blue ? c.blueBorderColorHex : c.redBorderColorHex,
                 blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f)));
-            MaybeGradient(block, AbbrWidth, c, blue);
+            MaybeGradient(block, c, blue);
 
             // The logo sits behind the abbreviation, centred in the block, as a watermark.
             var logoChip = new VisualElement();

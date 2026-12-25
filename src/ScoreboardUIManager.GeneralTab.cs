@@ -73,7 +73,6 @@ namespace CustomScoreboard.UI
             // two, split colours-and-names from minimap numbers, which only ever meant a switch
             // that looked like it governed the sync and did not. They are one decision - let the
             // scorebug own what TRL draws, or leave it alone - so they are one switch.
-            UITK.Toggle colorSyncToggle;
             trlCard.Add(MakeToggleRow("SYNC COLORS AND NAMES",
                 "Overwrite ToasterReskinLoader's team colours, team names and minimap player-number colours with the scorebug's, and switch its custom team colours on. Minimap numbers use the colours under Advanced, or the team text colours if those are empty. Team colours are pushed as they are - a white team colour makes white minimap icons, because ToasterReskinLoader has no separate colour for those. The team TEXT colours are used on top of them: on the team select buttons, the position markers and any scoreboard rows ToasterReskinLoader fills with the team colour. Switching this off stops pushing AND switches ToasterReskinLoader's custom team colours off again, so it goes straight back to drawing its own, minimap icons included. The values the scorebug wrote stay in its profile, and minimap player-number colours stay as pushed - reset those in its own menu",
                 _config.syncTeamColorsToTRL, value =>
@@ -82,66 +81,7 @@ namespace CustomScoreboard.UI
                 SaveScoreboardConfig(_config);
                 // Re-apply so enabling it pushes to TRL immediately.
                 if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
-            }, out colorSyncToggle, enabled: trl));
-
-            // The escape hatch, now that switching the sync off releases on its own - see
-            // SyncToToasterReskinLoader. What is left for a button is the one case no transition
-            // can reach: the sync is ALREADY off while ToasterReskinLoader still draws pushed
-            // colours, switched off by a build that did not release or by a session that ended
-            // before it could. There is nothing left to transition, so there has to be a way to
-            // say it out loud. It also switches ToasterReskinLoader's custom team colours off for
-            // someone whose scorebug never pushed at all.
-            //
-            // Same two flags and the same deliberate limits as the toggle: not a restore of the
-            // colour VALUES - see the long note in ToasterReskinLoaderColorSync for why a snapshot
-            // of those cannot be trusted - and the minimap NUMBER colours are not handed back,
-            // because TRL has no enable flag for those. There is no shipped state to return them
-            // to, only values, and this does not pretend to know which ones were the user's.
-            //
-            // The sync still goes off first on the path where it was on, and the release below
-            // still runs even though that switch-off released too: calling it twice writes the
-            // same two false flags, while calling it never would miss the already-off case.
-            UITK.Button giveBack = null;
-            giveBack = GameUI.Button("GIVE COLORS BACK TO TRL", () =>
-            {
-                if (_config.syncTeamColorsToTRL)
-                {
-                    _config.syncTeamColorsToTRL = false;
-                    // Without notify, then saved by hand: assigning value would re-enter the
-                    // toggle's own handler and push to TRL again on the way past.
-                    if (colorSyncToggle != null) colorSyncToggle.SetValueWithoutNotify(false);
-                    SaveScoreboardConfig(_config);
-
-                    // Handed to the scorebug as well, BEFORE the release below. Writing the file
-                    // is not enough: the scorebug holds its own config object until something
-                    // gives it this one, so it would still be carrying the switch as ON and the
-                    // very next rebuild - a goal, a style change, anything - would push the
-                    // colours back and switch TRL's flags on again behind the user.
-                    if (_scoreboardReference != null) _scoreboardReference.ApplyConfigChanges(_config);
-                }
-
-                bool released = Integration.ToasterReskinLoaderColorSync.ReleaseTeamColors();
-                GameUI.SetText(giveBack, released
-                    ? "GAVE COLORS BACK TO TRL"
-                    : "NOTHING TO GIVE BACK");
-            });
-            giveBack.SetEnabled(trl);
-            trlCard.Add(MakeActionsRow(
-                new[] { "give colors back to trl", "restore", "minimap", "team colors", "undo" },
-                giveBack));
-            trlCard.Add(MakeNoteRow(
-                "Switching the sync off above already does this. Use this when the sync is "
-                + "ALREADY off and ToasterReskinLoader is still drawing the scorebug's colours - "
-                + "left over from an older build, or from a session that ended before it could "
-                + "hand them back. It switches ToasterReskinLoader's custom team colours off "
-                + "again, what it ships with, so it draws its own colours and minimap icons once "
-                + "more. The colours the scorebug wrote are left in ToasterReskinLoader's profile, "
-                + "inert, and its own menu is still where they are set. Minimap player NUMBER "
-                + "colours stay as pushed - ToasterReskinLoader has no switch for those to go back "
-                + "to - so reset those in its own menu. If you had switched its custom team "
-                + "colours on yourself, this switches that off too: the setting does not record "
-                + "who turned it on.",
-                "give colors back to trl restore minimap team colors undo"));
+            }, enabled: trl));
 
             // ---- Production staff ----
             var staff = AddCfgSection(container, "Production staff", "Names shown on the lineup popup. Leave a field empty to hide it.");

@@ -41,9 +41,9 @@ namespace CustomScoreboard
         public static string PresetsPath => Path.Combine(ConfigDir, "ScoreboardPresets.json");
 
         /// <summary>
-        /// Where meme mode's keyed clips live. Nothing ships here - the folder is made empty and
-        /// filled by tools/build-memeclips.ps1, which is the one-off that turns a green-screen
-        /// video into WebM files the mod can play. An empty folder is a perfectly good state: the
+        /// Where meme mode's keyed clips live. Filled on first run from the ones beside the DLL,
+        /// if the build had any; tools/build-memeclips.ps1 is what makes them, turning a
+        /// green-screen video into WebM files the mod can play. An empty folder is a perfectly good state: the
         /// bounce runs on its own and the clip half quietly does nothing. See MemeClipPlayer.
         /// </summary>
         public static string MemeClipsDir => Path.Combine(ConfigDir, "memeclips");
@@ -372,7 +372,7 @@ namespace CustomScoreboard
         /// to convert, the keys simply appear. 12 = the two ToasterReskinLoader pushes became one
         /// switch, so enableMinimapColors folds into syncTeamColorsToTRL.
         /// </summary>
-        public const int CurrentVersion = 12;
+        public const int CurrentVersion = 13;
         // Zero on purpose, and only correct for a PARSED file: JsonUtility runs field
         // initializers before it fills the object, so a config written before this key existed
         // comes out as 0 and gets migrated. Build a config in code and you want CurrentVersion
@@ -595,6 +595,12 @@ namespace CustomScoreboard
         public float scoreboardScale = 1.5f;
         public float scoreboardOpacity = 1.0f; // Global opacity for all scoreboard sections (0-1, excludes text)
 
+        // Whether the scorebug is drawn over the chat and over the minimap. Off is under both, and
+        // menus and windows are over it either way. Not in presets: it is about what is on this
+        // player's screen, not about the look. See ScorebugLayer.
+        public bool aboveChat = false;
+        public bool aboveMinimap = false;
+
         // Currently selected size preset name
         public string selectedSizePreset = "Classic PPHL"; // the layout preset the config matches, by name
 
@@ -691,8 +697,24 @@ namespace CustomScoreboard
         public string blueBorderColorHex = "#FFFFFF";
         public string redBorderColorHex = "#FFFFFF";
 
-        // Gradient fade colors (left and right edges)
+        // The gradient across each team's colour. enableGradients is the switch and gradientLook
+        // what the colour runs into: "darker", "lighter" and "clear" are worked out from the team
+        // colour, so they follow whatever preset is on, and "custom" uses the four colours below.
+        // The numbers are percentages. See UI.ScorebugGradient for what each one does.
         public bool enableGradients = false;
+        public string gradientLook = UI.GradientChoices.Darker;
+        public string gradientDirection = UI.GradientChoices.Inwards;
+        public float gradientStrength = 60f;
+        public float gradientPosition = 50f;
+        public float gradientSoftness = 100f;
+
+        // Primetime's score block is this much darker than the team's colour, and the ends of Fade's
+        // plate have this much of them faded away.
+        public float scoreBlockShade = 40f;
+        public float endFade = 100f;
+
+        // "Left" is where the gradient starts and "right" where it ends, from when that was the only
+        // way it ran. The names are in every preset pack, so they stay.
         public string blueGradientLeftColorHex = "#FFFFFF";
         public string blueGradientRightColorHex = "#000000";
         public string redGradientLeftColorHex = "#FFFFFF";
@@ -990,8 +1012,25 @@ namespace CustomScoreboard
                 c.enableMinimapColors = c.syncTeamColorsToTRL;
             }
 
+            // Gradients were four colours of the player's own, always from left to right. Whoever has
+            // one on, or has picked colours for one, keeps exactly that. Nobody chose the white to
+            // black it shipped with, so switching one on from there gets the new default.
+            if (c.configVersion < 13 && (c.enableGradients
+                || !SameHex(c.blueGradientLeftColorHex, "#FFFFFF") || !SameHex(c.blueGradientRightColorHex, "#000000")
+                || !SameHex(c.redGradientLeftColorHex, "#FFFFFF") || !SameHex(c.redGradientRightColorHex, "#000000")))
+            {
+                c.gradientLook = UI.GradientChoices.Own;
+                c.gradientDirection = UI.GradientChoices.Right;
+                c.gradientStrength = 100f;
+            }
+
             c.configVersion = CurrentVersion;
             return true;
+        }
+
+        private static bool SameHex(string a, string b)
+        {
+            return string.Equals((a ?? "").Trim().TrimStart('#'), b.TrimStart('#'), System.StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>

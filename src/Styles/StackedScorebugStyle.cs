@@ -161,6 +161,8 @@ namespace CustomScoreboard.UI
             c.leagueLogoOffsetY = 0f;
         }
 
+        public override ScorebugTeams Teams { get { return ScorebugTeams.Rows; } }
+
         public override ScorebugMetrics Metrics(ScoreboardConfig config)
         {
             var c = config ?? new ScoreboardConfig();
@@ -325,7 +327,7 @@ namespace CustomScoreboard.UI
             row.style.paddingRight = 8;
             Border(row, c, Hex(blue ? c.blueBorderColorHex : c.redBorderColorHex,
                 blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f)));
-            MaybeGradient(row, TeamWidth, c, blue);
+            MaybeGradient(row, c, blue);
 
             var logoChip = CrestChip(ctx, parts, blue);
             logoChip.style.marginLeft = 4;

@@ -205,7 +205,7 @@ namespace CustomScoreboard.UI
             box.style.paddingRight = 4;
             Border(box, c, Hex(blue ? c.blueBorderColorHex : c.redBorderColorHex,
                 blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f)));
-            MaybeGradient(box, TeamWidth, c, blue);
+            MaybeGradient(box, c, blue);
 
             var logoChip = CrestChip(ctx, parts, blue);
 
