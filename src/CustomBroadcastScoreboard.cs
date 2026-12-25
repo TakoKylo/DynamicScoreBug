@@ -104,7 +104,9 @@ namespace CustomScoreboard.UI
         private Dictionary<string, int> playerTakeaways = new Dictionary<string, int>();
         private Dictionary<string, int> playerTurnovers = new Dictionary<string, int>();
         private Dictionary<string, int> playerBlocks = new Dictionary<string, int>();
-        private Dictionary<string, int> playerSOG = new Dictionary<string, int>(); // Shots on goal per player (by Steam ID)
+        private Dictionary<string, int> playerSOG = new Dictionary<string, int>(); // The Stats mod's shots on goal per player (by Steam ID)
+        private Dictionary<string, int> toastersRinkShots = new Dictionary<string, int>(); // The same from ToastersRinkCompanion
+        private bool _statsModOnServer; // The server is running the Stats mod, so its shot counts are the ones to show
         
         // Extended stats from Stats mod v0.7.1+
         private Dictionary<string, int> playerStickSaves = new Dictionary<string, int>(); // Goalie stick saves
@@ -227,6 +229,9 @@ namespace CustomScoreboard.UI
         // when one of them is gone: the game has taken their Player object away by then, so the
         // number has to have been kept here.
         private readonly Dictionary<string, ShotTally> shotTallies = new Dictionary<string, ShotTally>();
+
+        // What a player's count stood at when they left, by SteamId, for if they come back.
+        private readonly Dictionary<string, int> shotsWhenLeft = new Dictionary<string, int>();
 
         // blueSaves / redSaves used to sit here: a per-team save count that was reset in three
         // places and never once incremented or read. Save percentage is per GOALIE, not per team -
@@ -1093,25 +1098,7 @@ namespace CustomScoreboard.UI
             nativeGoalieStats.Clear();
             hasShownWinAnimation = false;
 
-            // Clear the Stats-mod dictionaries too (mirrors the Warmup reset in Event_OnGamePhaseChanged).
-            // Without this, the keep-higher ratchet freezes per-player SOG, so the live team totals
-            // jump straight back to the pre-reset values. playerHits is the shared monitor.
-            lock (playerHits)
-            {
-                playerHits.Clear();
-                playerPasses.Clear();
-                playerTakeaways.Clear();
-                playerTurnovers.Clear();
-                playerBlocks.Clear();
-                goalieSaveStats.Clear();
-                playerSOG.Clear();
-                playerStickSaves.Clear();
-                playerBodySaves.Clear();
-                playerPlusMinus.Clear();
-                playerPuckBattleWins.Clear();
-                playerPuckBattleLosses.Clear();
-                playerTimeOnIce.Clear();
-            }
+            ClearModStats();
             
             // Reset shootout data
             blueShootoutGoals = 0;
@@ -1174,6 +1161,7 @@ namespace CustomScoreboard.UI
             departedBlueShots = 0;
             departedRedShots = 0;
             shotTallies.Clear();
+            shotsWhenLeft.Clear();
             SetBlueShots(0);
             SetRedShots(0);
         }

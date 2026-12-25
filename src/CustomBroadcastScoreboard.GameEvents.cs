@@ -89,23 +89,7 @@ namespace CustomScoreboard.UI
                 cachedPlayerStats.Clear();
                 nativeGoalieStats.Clear();
                 
-                // Clear Stats mod dictionaries for new game
-                lock (playerHits)
-                {
-                    playerHits.Clear();
-                    playerPasses.Clear();
-                    playerTakeaways.Clear();
-                    playerTurnovers.Clear();
-                    playerBlocks.Clear();
-                    goalieSaveStats.Clear();
-                    playerSOG.Clear();
-                    playerStickSaves.Clear();
-                    playerBodySaves.Clear();
-                    playerPlusMinus.Clear();
-                    playerPuckBattleWins.Clear();
-                    playerPuckBattleLosses.Clear();
-                    playerTimeOnIce.Clear();
-                }
+                ClearModStats();
                 
                 // Reset win animation flag so summary shows in next game
                 hasShownWinAnimation = false;
@@ -332,24 +316,7 @@ namespace CustomScoreboard.UI
                 nativeGoalieStats.Clear();
                 hasShownWinAnimation = false;
 
-                // playerHits is the shared monitor for all of these, as it is at the other two
-                // reset sites.
-                lock (playerHits)
-                {
-                    playerHits.Clear();
-                    playerPasses.Clear();
-                    playerTakeaways.Clear();
-                    playerTurnovers.Clear();
-                    playerBlocks.Clear();
-                    goalieSaveStats.Clear();
-                    playerSOG.Clear();
-                    playerStickSaves.Clear();
-                    playerBodySaves.Clear();
-                    playerPlusMinus.Clear();
-                    playerPuckBattleWins.Clear();
-                    playerPuckBattleLosses.Clear();
-                    playerTimeOnIce.Clear();
-                }
+                ClearModStats();
 
                 DebugLog("[CustomScoreboard] New game detected (0-0 score, period 1) - reset all stats");
             }
@@ -745,11 +712,8 @@ namespace CustomScoreboard.UI
         }
 
         // Live team-total producer: sums what each player on the roster has done for the team
-        // they are on, plus the shots banked from everyone who is no longer counted for it. The
-        // game now tracks shots natively (Player.ShotsOnGoal); a stats mod's figure is preferred
-        // when one is present for that player - playerSOG (by SteamId, from the Stats-mod
-        // reflection in UpdateStatsFromStatsMod), then playerShots (by clientId, from BATCHSOG) -
-        // so servers running their own shot rules still show their numbers.
+        // they are on, plus the shots banked from everyone who is no longer counted for it.
+        // GetPlayerShotsOnGoalUnlocked decides whose count is used for each player.
         // Returns true when the totals were refreshed.
         private bool UpdateTeamShotsFromPlayerSOG()
         {
@@ -759,6 +723,11 @@ namespace CustomScoreboard.UI
                 if (players.Count == 0) return false;
 
                 int blue = 0, red = 0;
+
+                // Read here rather than left to the five-second capture, so the scorebug moves
+                // when the mod's own numbers do. Only the capture looks for the mods.
+                RefreshShotsFromStatsMod();
+                if (_trcGetStats != null) UpdateStatsFromToastersRink();
 
                 // playerHits is the shared monitor guarding playerSOG against the log-monitor thread.
                 lock (playerHits)
@@ -802,7 +771,17 @@ namespace CustomScoreboard.UI
                         }
                         else
                         {
-                            tally = new ShotTally { Team = player.Team, Baseline = 0 };
+                            // Back after leaving, with their shots already banked. Counts are
+                            // kept by Steam ID, so theirs carries on from where it was and only
+                            // what comes after that is new. One that did start again from zero is
+                            // below that, and counts in full.
+                            int baseline = 0;
+                            if (shotsWhenLeft.TryGetValue(steamId, out int left))
+                            {
+                                shotsWhenLeft.Remove(steamId);
+                                if (shots >= left) baseline = left;
+                            }
+                            tally = new ShotTally { Team = player.Team, Baseline = baseline };
                         }
 
                         tally.Shots = shots;
@@ -850,9 +829,9 @@ namespace CustomScoreboard.UI
         /// shots with them. Summing the live roster did exactly that, and the count went down
         /// mid-game.
         ///
-        /// Banking and forgetting, rather than keeping a high-water mark, is what makes a rejoin
-        /// behave: they come back with a count of zero and build it up again on top of what they
-        /// left behind, instead of having to beat their old total to be counted at all.
+        /// Banking, rather than keeping a high-water mark, is what makes a rejoin behave: they
+        /// build up again on top of what they left behind, instead of having to beat their old
+        /// total to be counted at all. shotsWhenLeft is for the counts that do not restart.
         ///
         /// The caller must hold the playerHits lock.
         /// </summary>
@@ -893,31 +872,34 @@ namespace CustomScoreboard.UI
                     BankUnlocked(tally.Team, tally.ForTeam);
                     DebugLog($"[CustomScoreboard] {steamId} left with {tally.ForTeam} shots - banked to {tally.Team}");
                 }
+                if (tally.Shots > 0) shotsWhenLeft[steamId] = tally.Shots;
                 shotTallies.Remove(steamId);
             }
         }
 
         /// <summary>
-        /// One player's shots on goal, from the game.
+        /// One player's shots on goal. If the server runs a mod that counts them, its count is the
+        /// one to show, for every player; the game's own is for servers without one.
         ///
-        /// Shots used to be something only a stats mod counted, so a mod's figure was taken over
-        /// the game's and the game's was the fallback. The game keeps the count itself now -
-        /// Player.ShotsOnGoal, with PlayerShotsOnGoalChanged to say when it moves - so that
-        /// order is backwards: a scraped number that stopped updating would sit on top of a live
-        /// one. The game is the source; the scraped figures are only reached for when it has
-        /// nothing to say, which is a player it has never seen take a shot.
+        /// The two are never mixed on a server with the Stats mod (the usual companion to
+        /// Ruleset). It counts by its own rules, so a player it has nothing for has no shots, and
+        /// filling that in from the game would put shots on the total that the server never gave.
         ///
         /// The caller must hold the playerHits lock.
         /// </summary>
         private int GetPlayerShotsOnGoalUnlocked(Player player)
         {
-            int native = player.ShotsOnGoal;
-            if (native > 0) return native;
-
             string steamId = player.SteamId;
-            if (!string.IsNullOrEmpty(steamId) && playerSOG.TryGetValue(steamId, out int sogValue)) return sogValue;
+            if (!string.IsNullOrEmpty(steamId))
+            {
+                if (_statsModOnServer) return playerSOG.TryGetValue(steamId, out int sogValue) ? sogValue : 0;
+                if (toastersRinkShots.TryGetValue(steamId, out int trcValue)) return trcValue;
+                // Only the log reader gets here: it runs when the Stats mod could not be found.
+                if (playerSOG.TryGetValue(steamId, out int loggedValue)) return loggedValue;
+            }
+
             if (playerShots.TryGetValue(player.OwnerClientId, out int shotsValue)) return shotsValue;
-            return native;
+            return player.ShotsOnGoal;
         }
 
         private int GetPlayerShotsOnGoal(Player player)

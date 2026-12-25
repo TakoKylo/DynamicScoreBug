@@ -29,6 +29,8 @@ namespace CustomScoreboard.UI
                 playerShots.Clear();
                 cachedPlayerStats.Clear();
                 nativeGoalieStats.Clear();
+                // Keyed by Steam ID, so anyone met on both servers would bring their figures along.
+                ClearModStats();
 
                 // Reset shootout state in case we join mid-shootout
                 isShootoutActive = false;

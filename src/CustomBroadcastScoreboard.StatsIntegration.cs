@@ -356,8 +356,7 @@ namespace CustomScoreboard.UI
         }
 
         // Reads per-player shots from ToastersRinkCompanion, which keeps its OWN stats store
-        // (independent of the oomtm/Dalfan Stats mod) and is the only SOG source on Toasters Rink
-        // servers. Feeds the same playerSOG dictionary so the team-total summation is source-agnostic.
+        // (independent of the oomtm/Dalfan Stats mod).
         private static System.Reflection.MethodInfo _trcGetStats;
         private static System.Reflection.FieldInfo _trcShotsField;
 
@@ -388,25 +387,92 @@ namespace CustomScoreboard.UI
                     // runs over the full roster every five seconds for the length of a match.
                     _trcArgs[0] = steamId;
                     var entry = _trcGetStats.Invoke(null, _trcArgs);
-                    if (entry == null) continue; // no stats for this player yet
+                    if (entry == null)
+                    {
+                        // Nothing for this player yet, or it has cleared what it had.
+                        lock (playerHits) { toastersRinkShots.Remove(steamId); }
+                        continue;
+                    }
 
                     if (_trcShotsField == null)
                         _trcShotsField = entry.GetType().GetField("shots");
                     if (_trcShotsField == null) return; // shape changed — give up quietly
 
                     int shots = Convert.ToInt32(_trcShotsField.GetValue(entry));
-                    // Keep the higher value, matching ReadStatsField. Locked on playerHits — the
-                    // log-monitor thread can write playerSOG concurrently on the fallback path.
                     lock (playerHits)
                     {
-                        if (!playerSOG.ContainsKey(steamId) || playerSOG[steamId] < shots)
-                            playerSOG[steamId] = shots;
+                        toastersRinkShots[steamId] = shots;
                     }
                 }
             }
             catch (System.Exception ex)
             {
                 DebugLog($"Error reading ToastersRinkCompanion stats: {ex.Message}");
+            }
+        }
+
+        /// <summary>
+        /// Forgets everything read from a stats mod, for a new game or a new server.
+        /// playerHits is the shared monitor for all of it.
+        /// </summary>
+        private void ClearModStats()
+        {
+            lock (playerHits)
+            {
+                playerHits.Clear();
+                playerPasses.Clear();
+                playerTakeaways.Clear();
+                playerTurnovers.Clear();
+                playerBlocks.Clear();
+                goalieSaveStats.Clear();
+                playerSOG.Clear();
+                toastersRinkShots.Clear();
+                playerStickSaves.Clear();
+                playerBodySaves.Clear();
+                playerPlusMinus.Clear();
+                playerPuckBattleWins.Clear();
+                playerPuckBattleLosses.Clear();
+                playerTimeOnIce.Clear();
+            }
+        }
+
+        /// <summary>
+        /// Makes playerSOG an exact copy of the Stats mod's shot counts, and notes whether the
+        /// server is running it.
+        ///
+        /// A copy, not the keep-higher merge the other figures get: the mod sets its counts back
+        /// at the start of a game, by zeroing or by removing them, and that message can land just
+        /// after the scorebug has done its own reset. Keeping the higher value would then hold on
+        /// to last game's shots.
+        ///
+        /// Cheap enough for every clock tick: the type and fields are cached, and nothing is
+        /// looked for here. UpdateStatsFromStatsMod is what finds the mod.
+        /// </summary>
+        private void RefreshShotsFromStatsMod()
+        {
+            var statsType = _resolvedStatsType;
+            if (statsType == null) return;
+
+            try
+            {
+                var dict = UnwrapLockDictionary(GetPrivateStaticField(statsType, "_sog"));
+                if (dict == null) return;
+
+                lock (playerHits)
+                {
+                    playerSOG.Clear();
+                    foreach (System.Collections.DictionaryEntry entry in dict)
+                        playerSOG[entry.Key.ToString()] = Convert.ToInt32(entry.Value);
+
+                    // Having the mod installed is not enough: it is loaded on every server. It
+                    // sets this flag when the server answers it, and drops both on leaving.
+                    _statsModOnServer = playerSOG.Count > 0
+                        || GetPrivateStaticField(statsType, "_serverHasResponded")?.GetValue(null) is true;
+                }
+            }
+            catch (Exception ex)
+            {
+                DebugLog($"Error reading SOG field: {ex.Message}");
             }
         }
 
@@ -429,7 +495,7 @@ namespace CustomScoreboard.UI
                 
                 // Field names match the Stats mod source exactly. Only fields that we actually
                 // surface in the UI are read here — the others were dropped along with their dictionaries.
-                ReadStatsField(GetPrivateStaticField(statsType, "_sog"), playerSOG, "SOG");
+                RefreshShotsFromStatsMod();
                 ReadStatsField(GetPrivateStaticField(statsType, "_stickSaves"), playerStickSaves, "StickSaves");
                 ReadStatsField(GetPrivateStaticField(statsType, "_bodySaves"), playerBodySaves, "BodySaves");
                 ReadStatsField(GetPrivateStaticField(statsType, "_blocks"), playerBlocks, "Blocks");
