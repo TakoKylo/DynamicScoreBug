@@ -18,6 +18,9 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
     private static GameObject _staticHost = null;
     private static CustomScoreboard.UI.CustomBroadcastScoreboard _staticScoreboard = null;
     
+    // For patches put on after OnEnable has run - see EnsureScoreboardRowPatch.
+    private static Harmony _activeHarmony = null;
+
     // Track if mod is enabled
     public static bool IsModEnabled { get; private set; } = false;
 
@@ -27,6 +30,7 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
         {
             // Initialize Harmony for chat command patching
             _harmony = new Harmony("net.scoreboard.chatcommands");
+            _activeHarmony = _harmony;
             
             // Headless or no TMP? Skip UI.
             var hasTMP = HarmonyLib.AccessTools.TypeByName("TMPro.TMP_Text") != null;
@@ -71,6 +75,9 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
                 // Suppress native scorebug show calls while custom scoreboard is enabled.
                 PatchNativeScorebugSuppression();
 
+                // Team text colours on the game screens ToasterReskinLoader paints in team colours.
+                PatchTeamText();
+
                 // Register for star data from oomtm450_stats mod. Named-message handlers live on
                 // the network session, so they are registered again on every connection.
                 RegisterStarDataListener(scoreboard);
@@ -89,6 +96,8 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
             try { if (_host != null) UnityEngine.Object.Destroy(_host); } catch { }
             _gameEvents = null;
             _harmony = null;
+            _activeHarmony = null;
+            _rowPatchTried = false;
             _host = null;
             _staticHost = null;
             _staticScoreboard = null;
@@ -99,6 +108,9 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
     public bool OnDisable()
     {
         IsModEnabled = false;
+
+        // Nothing will be keeping the team text colours in step after this, so they go now.
+        RefreshTeamText();
         
         // Unregister stats network handlers so they don't fire against a destroyed scoreboard
         // after the mod is disabled (they capture the scoreboard instance).
@@ -119,6 +131,8 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
         try { if (_host != null) UnityEngine.Object.Destroy(_host); } catch { }
         _gameEvents = null;
         _harmony = null;
+        _activeHarmony = null;
+        _rowPatchTried = false;
         _host = null;
         _staticHost = null;
         _staticScoreboard = null;
@@ -172,6 +186,15 @@ public sealed partial class Scoreboard_ClientMod : global::IPuckPlugin
             // The game announces every message added to the chat log (shootout, star, reset and
             // shot-speed announcements are all detected from these).
             _gameEvents.Subscribe<ChatMessageAdded>(message => HandleChatMessage(message.ChatMessage));
+
+            // The Ruleset mod keeps its delayed and waved-off calls out of the chat, so those are
+            // never announced. They are heard on the way in, ahead of its own filter.
+            var arriving = AccessTools.Method(typeof(ChatManager), "AddChatMessage", new[] { typeof(ChatMessage) });
+            if (arriving != null)
+                _harmony.Patch(arriving, prefix: new HarmonyMethod(typeof(Scoreboard_ClientMod), nameof(Chat_Arriving_Prefix))
+                    { priority = Priority.First });
+            else
+                Debug.LogWarning("[Scoreboard] ChatManager.AddChatMessage not found: no Ruleset calls on the scorebug");
             Debug.Log("[Scoreboard] Listening for chat messages");
         }
         catch (Exception e)

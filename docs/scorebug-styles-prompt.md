@@ -227,6 +227,11 @@ Add `string scorebugAnchor` (default `"TopCenter"`) with nine values: `TopLeft`,
 
 ## Stage 4 — the styles
 
+> Added since: a ninth style, `vertical` (2026-12-24), and `flipLayout`, which every style with a
+> one-sided shape honours. A style mirrors its blocks, never its text or the order of the teams.
+> After those, seven more: `shield`, `gridiron`, `ballpark`, `glass`, `primetime`, `network` and
+> `fade`, sixteen in all. The list that counts is `ScorebugStyleRegistry`.
+
 Implement these eight. Dimensions are the unscaled scorebug-local size at the style's
 recommended defaults; treat them as a starting point and adjust to taste, but keep each
 style's *shape* distinct — the point is that they read as different scorebugs, not as the
@@ -335,7 +340,7 @@ README). Then, in game:
 - [ ] An old preset pack (format 2) imports and applies.
 - [ ] A pack exported after the change re-imports with style and anchor intact.
 - [ ] `enableCompactLayout: true` in an old config comes back as the stacked style.
-- [ ] Each of the eight styles: goal animation, win animation, OT, shootout mode, stat popup,
+- [ ] Each style in the registry: goal animation, win animation, OT, shootout mode, stat popup,
       lineup popup, scoring summary, period summary, end-of-game summary — all land on the bug,
       none overhang, none render off-screen.
 - [ ] All nine anchors at scale 0.3 and at scale 3.0 — the bug stays on screen and grows away

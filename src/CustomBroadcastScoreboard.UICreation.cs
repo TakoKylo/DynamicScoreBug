@@ -48,6 +48,7 @@ namespace CustomScoreboard.UI
                     // rebuilt a scorebug that is switched off, on every logo change.
                     _blueStandsProud = false;
                     _redStandsProud = false;
+                    _builtLayout = null;
                     return;
                 }
 
@@ -82,6 +83,9 @@ namespace CustomScoreboard.UI
             scoreboardContainer.style.backgroundColor = new Color(0.0f, 0.0f, 0.0f, 0.0f); // Transparent background
             scoreboardContainer.style.display = DisplayStyle.None; // Start hidden until game starts
             scoreboardContainer.pickingMode = PickingMode.Ignore;
+            // Meme mode moves the whole bug every frame: this lets it be moved by its transform
+            // alone, instead of having every vertex in it written out again.
+            scoreboardContainer.usageHints = UsageHints.DynamicTransform;
             // The font on the root as well as on every label. A font is inherited in UI Toolkit,
             // so this catches any text that is built without being handed one - and it means a
             // style that forgets a label gets the chosen font rather than the game's.
@@ -89,7 +93,7 @@ namespace CustomScoreboard.UI
             // Row and centred for the bar styles, a column for the stacked ones.
             Style.ConfigureContainer(scoreboardContainer);
             // Screen anchor, X/Y offset, scale and the origin it scales about.
-            ScorebugAnchorLayout.Apply(scoreboardContainer, config, Metrics);
+            PlaceScoreboard(config);
 
             // League logo is created later by AddLeagueLogo() (anchored to scoreboardContainer).
 
@@ -111,10 +115,11 @@ namespace CustomScoreboard.UI
                 RedTextColor = ParseHexColor(config.redTeamTextColorHex, Color.white)
             }, _parts);
             AdoptStyleParts(_parts);
+            MemeText.Dress(scoreboardContainer, config);
 
             // The contrast outline on every label the style just built, each one read against
             // the fill it sits on. One pass over the finished tree rather than a line in each
-            // style: the eight styles build their text eight different ways - classic by hand,
+            // style: every style builds its text its own way - classic by hand,
             // the rest through ScorebugStyle.Text - and a style added later would have been the
             // one that forgot. Before the popups and overlays go in, deliberately: those are
             // rebuilt per show and outline themselves where they are drawn.
@@ -138,22 +143,30 @@ namespace CustomScoreboard.UI
                 Metrics.RedStatPopupLeft);
             InsertPopupWell(_blueStatSlide.Well);
             InsertPopupWell(_redStatSlide.Well);
+            BuildStrips();
 
             // Create goal and win overlays. They're children of scoreboardContainer and
             // added at the END so they render ON TOP of the scorebug's flex children
             // (covering the scorebug during the animation).
             CreateGoalOverlay(uiFont);
             CreateWinOverlay(uiFont);
+            MemeText.Dress(goalOverlay, config);
+            MemeText.Dress(winOverlay, config);
 
             // League logo anchored to the scorebug's league-logo section. Added BEFORE the
             // goal/win overlays so animations cover it. Only for a style that HAS a league strip:
             // on the others there is nowhere for it to be anchored, and every consumer (the
-            // animations, the hotswap, the layout) already null-checks it.
-            if (Style.Supports(ScorebugFeature.LeagueStrip))
+            // animations, the hotswap, the layout) already null-checks it. Dropped first, because
+            // the field still holds the last scorebug's logo and a bug without one of its own
+            // would go on animating that.
+            leagueLogo = null;
+            if (Style.Supports(ScorebugFeature.LeagueStrip) && ScorebugStyle.ShowsLeagueLogo(config))
             {
                 AddLeagueLogo(root, leagueLogoTexture);
                 scoreboardContainer.Add(leagueLogo);
+                HideLogoUnderNotice();
             }
+            _builtLayout = ScorebugStyle.LayoutKey(config);
 
             scoreboardContainer.Add(goalOverlay);
             scoreboardContainer.Add(winOverlay);
@@ -189,6 +202,7 @@ namespace CustomScoreboard.UI
             // SyncMemeMode only acts when the wanted state has changed, so a style switch mid-
             // bounce does not fling the bug back to its parked position and set off again.
             SyncMemeMode(config);
+            RedrawMemeOutline();
             
             // The totals we already hold, not zero. These labels are brand new, so whatever the
             // old ones were showing went with them - and writing 0 here used to be how a correct
@@ -215,6 +229,9 @@ namespace CustomScoreboard.UI
             }
         }
 
+        /// <summary>What the last scorebug's period and clock said, for the next one's.</summary>
+        private string _periodShown, _timeShown;
+
         /// <summary>
         /// Takes over the elements the style built. Everything the scorebug updates without a
         /// rebuild - the scores, the shots, the clock, the logo hotswap, the opacity - goes
@@ -235,8 +252,17 @@ namespace CustomScoreboard.UI
             redScoreLabel = parts.RedScoreLabel;
             blueShotLabel = parts.BlueShotLabel;
             redShotLabel = parts.RedShotLabel;
+            // The clock and the period go across with the text they were showing. A fresh label
+            // reads "1ST 5:00" until the game next says something, which is up to a second away
+            // with the clock running and as long as a stoppage lasts without it - so changing a
+            // style in warm-up showed a first period that had not started. Kept in fields: a
+            // rebuild hands in an empty set of parts before it hands in the new ones.
+            if (periodLabel != null) _periodShown = periodLabel.text;
+            if (timeLabel != null) _timeShown = timeLabel.text;
             periodLabel = parts.PeriodLabel;
             timeLabel = parts.TimeLabel;
+            if (periodLabel != null && !string.IsNullOrEmpty(_periodShown)) periodLabel.text = _periodShown;
+            if (timeLabel != null && !string.IsNullOrEmpty(_timeShown)) timeLabel.text = _timeShown;
             popupsInFrontOf = parts.PopupsInFrontOf;
 
             // The chips these crests were lifted out of belonged to the tree that has just been
@@ -551,10 +577,36 @@ namespace CustomScoreboard.UI
             goalOverlayLabel.style.color = Color.white;
             ScorebugFont.ApplyTo(goalOverlayLabel, uiFont);
             goalOverlayLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
-            goalOverlayLabel.style.width = Metrics.OverlayWidth;
-            goalOverlayLabel.style.height = Metrics.OverlayHeight;
+            LayOutBannerText(goalOverlayLabel);
             goalOverlayLabel.style.textShadow = new TextShadow { offset = new Vector2(2, 2), blurRadius = 4, color = new Color(0, 0, 0, 0.8f) };
             goalOverlay.Add(goalOverlayLabel);
+        }
+
+        /// <summary>
+        /// Sizes a banner's label to the bug and turns it the way this style's banners run. On
+        /// every bar that is the bug's own width and height at no angle at all. On a tall bug the
+        /// label is the strip the text is set in, longer than the overlay is wide, so it must not
+        /// be shrunk to fit; it is centred on the overlay and turned about its own middle, which
+        /// puts it exactly over the bug.
+        /// </summary>
+        private void LayOutBannerText(Label label)
+        {
+            label.style.width = Metrics.OverlayTextLength;
+            label.style.height = Metrics.OverlayTextThickness;
+            label.style.rotate = BannerAngle(0f);
+            if (!Metrics.OverlayVertical) return;
+
+            label.style.flexShrink = 0f;
+            label.style.marginLeft = 0f;
+            label.style.marginRight = 0f;
+            label.style.paddingLeft = 0f;
+            label.style.paddingRight = 0f;
+        }
+
+        /// <summary>An angle for a banner's text, measured from the angle it rests at.</summary>
+        private StyleRotate BannerAngle(float angle)
+        {
+            return new StyleRotate(new Rotate(Metrics.OverlayTextAngle + angle));
         }
 
         // The league logo's anchor maths lives in exactly one place now, ApplyLeagueLogoLayout in
@@ -607,8 +659,7 @@ namespace CustomScoreboard.UI
             winOverlayLabel.style.color = Color.white;
             ScorebugFont.ApplyTo(winOverlayLabel, uiFont);
             winOverlayLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
-            winOverlayLabel.style.width = Metrics.OverlayWidth;
-            winOverlayLabel.style.height = Metrics.OverlayHeight;
+            LayOutBannerText(winOverlayLabel);
             winOverlayLabel.style.textShadow = new TextShadow { offset = new Vector2(2, 2), blurRadius = 4, color = new Color(0, 0, 0, 0.8f) };
             winOverlay.Add(winOverlayLabel);
         }

@@ -37,7 +37,8 @@ namespace CustomScoreboard.UI
         {
             // The clock segment is the TIME BOX WIDTH slider, and the line carries a shots
             // count; nothing else here has a part for a slider to drive.
-            return feature == ScorebugFeature.TimeBoxWidth || feature == ScorebugFeature.Shots;
+            return feature == ScorebugFeature.TimeBoxWidth || feature == ScorebugFeature.Shots
+                || feature == ScorebugFeature.Flip;
         }
 
         /// <summary>Barely rounded, matching the plate's own 3px corners.</summary>
@@ -55,15 +56,17 @@ namespace CustomScoreboard.UI
             float time = Mathf.Max(0f, c.timeBoxWidth);
 
             var m = new ScorebugMetrics();
-            m.BlueLeft = 0f;
+            // Flipped, the clock and the shots lead the line and the score ends it.
+            bool flipped = Flipped(c);
+            m.BlueLeft = flipped ? time : 0f;
             m.BlueWidth = TeamWidth;
-            m.LeagueLeft = TeamWidth;
+            m.LeagueLeft = m.BlueRight;
             m.LeagueWidth = 0f;
-            m.RedLeft = TeamWidth;
+            m.RedLeft = m.BlueRight;
             m.RedWidth = TeamWidth;
-            m.PeriodLeft = TeamWidth * 2f;
+            m.PeriodLeft = flipped ? 0f : TeamWidth * 2f;
             m.PeriodWidth = time;
-            m.TimeLeft = TeamWidth * 2f;
+            m.TimeLeft = m.PeriodLeft;
             m.TimeWidth = time;
 
             m.Width = TeamWidth * 2f + time;
@@ -150,22 +153,31 @@ namespace CustomScoreboard.UI
             var redShots = Text("0", 11, dim, ctx.Font);
 
             var period = Text("1ST", 11, Hex(c.periodTextColorHex, Color.white), ctx.Font);
-            period.style.marginLeft = 8;
             var time = Text("5:00", 13, Hex(c.timeTextColorHex, Color.white), ctx.Font);
             time.style.marginLeft = 6;
 
-            line.Add(blueAbbr);
-            line.Add(blueScore);
-            line.Add(dash);
-            line.Add(redScore);
-            line.Add(redAbbr);
-            line.Add(spacer);
-            line.Add(sogCaption);
-            line.Add(blueShots);
-            line.Add(shotDash);
-            line.Add(redShots);
-            line.Add(period);
-            line.Add(time);
+            var score = new VisualElement[] { blueAbbr, blueScore, dash, redScore, redAbbr };
+            var shots = new VisualElement[] { sogCaption, blueShots, shotDash, redShots };
+            var clock = new VisualElement[] { period, time };
+
+            // Flipped, the three groups change places and each still reads left to right: "1ST
+            // 5:00", never "5:00 1ST".
+            if (Flipped(c))
+            {
+                sogCaption.style.marginLeft = 8;
+                foreach (var e in clock) line.Add(e);
+                foreach (var e in shots) line.Add(e);
+                line.Add(spacer);
+                foreach (var e in score) line.Add(e);
+            }
+            else
+            {
+                period.style.marginLeft = 8;
+                foreach (var e in score) line.Add(e);
+                line.Add(spacer);
+                foreach (var e in shots) line.Add(e);
+                foreach (var e in clock) line.Add(e);
+            }
 
             parts.BlueSection = line;   // one plate, so the opacity update writes it once
             parts.BlueNameLabel = blueAbbr;

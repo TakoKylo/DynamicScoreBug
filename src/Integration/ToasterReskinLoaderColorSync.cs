@@ -6,8 +6,9 @@ namespace CustomScoreboard.Integration
 {
     /// <summary>
     /// Pushes the scorebug's team colours, team names and minimap number colours into
-    /// ToasterReskinLoader (TRL), so jerseys, sticks, minimap icons and announcements match the
-    /// broadcast scorebug.
+    /// ToasterReskinLoader (TRL), so the minimap, the team and position select screens, the Tab
+    /// scoreboard, chat and the announcements match the broadcast scorebug. TRL's team colours are
+    /// for the game's UI: jerseys and sticks are drawn from its textures and are not touched.
     ///
     /// Everything goes through reflection: there is no compile-time reference to TRL, so the mod
     /// keeps working when TRL is absent or on a different build. Where TRL keeps a setting has
@@ -85,6 +86,21 @@ namespace CustomScoreboard.Integration
 
         /// <summary>True when ToasterReskinLoader is loaded.</summary>
         public static bool IsToasterLoaderAvailable => _isToasterLoaded;
+
+        /// <summary>
+        /// The method TRL fills and clears a Tab scoreboard row with, or null on a build that has
+        /// none. The team text colours follow it - see Client.Entry.Patches.TeamText.
+        /// </summary>
+        public static MethodInfo ScoreboardRowStyler
+        {
+            get
+            {
+                return _teamColorSwapperType != null
+                    ? _teamColorSwapperType.GetMethod("ApplyScoreboardRowStyle", AnyStatic, null,
+                        new[] { typeof(UnityEngine.UIElements.VisualElement) }, null)
+                    : null;
+            }
+        }
 
         /// <summary>
         /// Writes the scorebug team colours into TRL's profile and switches TRL's custom team
@@ -183,6 +199,7 @@ namespace CustomScoreboard.Integration
 
                 Debug.Log("[Scoreboard] Released TRL team colours - its custom team colours are off again");
                 NotifyTeamColorsChanged();
+                Scoreboard_ClientMod.ClearTeamFills();
                 return true;
             }
             catch (Exception ex)

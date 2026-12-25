@@ -34,6 +34,13 @@ namespace CustomScoreboard.UI
             popupGrid.Add(MakeTestButton("GAME SUMMARY", "Stats and three stars", () => { var sb = sbRef(); if (sb != null) sb.TestEndOfGameSummary(); }));
             popups.Add(popupGrid);
 
+            // ---- Ruleset ----
+            var ruleset = AddCfgSection(container, "Ruleset calls & penalties");
+            var rulesetGrid = MakeButtonGrid();
+            rulesetGrid.Add(MakeTestButton("RULESET CALL", "A different one each time", () => { var sb = sbRef(); if (sb != null) sb.TestRulesetCall(); }));
+            rulesetGrid.Add(MakeTestButton("PENALTY CLOCKS", "On for 20 seconds, or off", () => { var sb = sbRef(); if (sb != null) sb.TestPenaltyClocks(); }));
+            ruleset.Add(rulesetGrid);
+
             // ---- Goal animations ----
             var goals = AddCfgSection(container, "Goal animations");
             var goalGrid = MakeButtonGrid();

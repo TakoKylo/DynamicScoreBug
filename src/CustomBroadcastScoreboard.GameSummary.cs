@@ -261,6 +261,8 @@ namespace CustomScoreboard.UI
             // Meme mode's bounce, which has nothing to do with the summary panel below and must
             // run whether or not one is open. It early-outs on one bool when meme mode is off.
             TickMemeMode();
+            // And the referee's strip, which costs one poll a quarter of a second.
+            TickNotices();
 
             if (gameSummaryWell == null) return;
 

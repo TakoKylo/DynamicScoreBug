@@ -240,8 +240,7 @@ namespace CustomScoreboard.UI
             logoChip.style.width = chip;
             logoChip.style.height = ctx.Metrics.LogoAreaHeight;
             logoChip.pickingMode = PickingMode.Ignore;
-            var logo = TeamLogo(blue ? ctx.BlueLogo : ctx.RedLogo, ctx.Metrics, c, blue);
-            logoChip.Add(logo);
+            AddTeamLogo(logoChip, ctx, parts, blue);
             block.Add(logoChip);
 
             var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 24, text, ctx.Font);
@@ -250,12 +249,12 @@ namespace CustomScoreboard.UI
 
             if (blue)
             {
-                parts.BlueTeamLogo = logo;
+
                 parts.BlueNameLabel = abbr;
             }
             else
             {
-                parts.RedTeamLogo = logo;
+
                 parts.RedNameLabel = abbr;
             }
             return block;

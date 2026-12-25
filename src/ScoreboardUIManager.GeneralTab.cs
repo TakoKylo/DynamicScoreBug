@@ -66,7 +66,7 @@ namespace CustomScoreboard.UI
             // ---- ToasterReskinLoader ----
             bool trl = Integration.ToasterReskinLoaderColorSync.IsToasterLoaderAvailable;
             var trlCard = AddCfgSection(container, "ToasterReskinLoader",
-                trl ? "Installed. While the sync is on, the scorebug OWNS these values inside ToasterReskinLoader: it overwrites them so jerseys, sticks and the minimap match the broadcast. Switching the sync off hands ToasterReskinLoader its own colours back, so it draws those again - but the values the scorebug wrote stay in its profile, and its own menu is where you set them."
+                trl ? "Installed. While the sync is on, the scorebug OWNS these values inside ToasterReskinLoader: it overwrites them so the minimap, the team and position select screens and the announcements match the broadcast. Switching the sync off hands ToasterReskinLoader its own colours back, so it draws those again - but the values the scorebug wrote stay in its profile, and its own menu is where you set them."
                     : "ToasterReskinLoader is not installed. These settings do nothing until it is.");
 
             // One switch for everything the scorebug writes into ToasterReskinLoader. It used to be
@@ -75,7 +75,7 @@ namespace CustomScoreboard.UI
             // scorebug own what TRL draws, or leave it alone - so they are one switch.
             UITK.Toggle colorSyncToggle;
             trlCard.Add(MakeToggleRow("SYNC COLORS AND NAMES",
-                "Overwrite ToasterReskinLoader's team colours, team names and minimap player-number colours with the scorebug's, and switch its custom team colours on. Minimap numbers use the colours under Advanced, or the team text colours if those are empty. Team colours are pushed as they are - a white team colour makes white jerseys AND white minimap icons, because ToasterReskinLoader has no separate minimap icon colour. Switching this off stops pushing AND switches ToasterReskinLoader's custom team colours off again, so it goes straight back to drawing its own, minimap icons included. The values the scorebug wrote stay in its profile, and minimap player-number colours stay as pushed - reset those in its own menu",
+                "Overwrite ToasterReskinLoader's team colours, team names and minimap player-number colours with the scorebug's, and switch its custom team colours on. Minimap numbers use the colours under Advanced, or the team text colours if those are empty. Team colours are pushed as they are - a white team colour makes white minimap icons, because ToasterReskinLoader has no separate colour for those. The team TEXT colours are used on top of them: on the team select buttons, the position markers and any scoreboard rows ToasterReskinLoader fills with the team colour. Switching this off stops pushing AND switches ToasterReskinLoader's custom team colours off again, so it goes straight back to drawing its own, minimap icons included. The values the scorebug wrote stay in its profile, and minimap player-number colours stay as pushed - reset those in its own menu",
                 _config.syncTeamColorsToTRL, value =>
             {
                 _config.syncTeamColorsToTRL = value;

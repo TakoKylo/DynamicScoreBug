@@ -179,9 +179,10 @@ namespace CustomScoreboard.UI
 
         /// <summary>
         /// A colour: the hex as the game's text field, a swatch, and a PICK button that opens a
-        /// hue / saturation / brightness picker under the row, made of the game's sliders. The
-        /// game has no colour control, so this is the one row built from parts. Hue-then-shade
-        /// rather than three RGB sliders because that is how people think about a colour. The
+        /// picker under the row, made of the game's sliders. The game has no colour control, so
+        /// this is the one row built from parts. Hue, saturation and brightness come first because
+        /// that is how people think about a colour; red, green and blue under them, on the same
+        /// 0 to 255 ToasterReskinLoader's own sliders use, are for copying one across. The
         /// picker starts closed: two open at once would push the rest of the tab off screen.
         ///
         /// With allowEmpty the field may be cleared to mean "no override" (the minimap number
@@ -230,35 +231,56 @@ namespace CustomScoreboard.UI
 
             bool syncing = false;
             UITK.Slider hueSlider = null, satSlider = null, valSlider = null;
+            UITK.Slider redSlider = null, greenSlider = null, blueSlider = null;
 
-            // Single place that writes the swatch, the hex text and the config, so the sliders
-            // and the typed field can never disagree about what the colour is.
-            Action<Color, bool, bool> apply = (rgb, writeHexField, writeSliders) =>
+            // Single place that writes the swatch, the hex text and the config, so the two sets of
+            // sliders and the typed field can never disagree about what the colour is. The set
+            // being dragged is the one left alone: writing back to it would fight the drag.
+            Action<Color, bool, bool, bool> apply = (rgb, writeHexField, writeHsv, writeRgb) =>
             {
                 string hex = "#" + ColorUtility.ToHtmlStringRGB(rgb);
                 syncing = true;
                 swatchFill.style.backgroundColor = new Color(rgb.r, rgb.g, rgb.b, 1f);
                 if (writeHexField) hexField.SetValueWithoutNotify(hex);
-                if (writeSliders)
+                if (writeHsv)
                 {
                     float nh, ns, nv;
                     Color.RGBToHSV(rgb, out nh, out ns, out nv);
-                    hueSlider.SetValueWithoutNotify(nh);
-                    satSlider.SetValueWithoutNotify(ns);
-                    valSlider.SetValueWithoutNotify(nv);
+                    // A grey has no hue and black has no saturation either. Both read back as 0,
+                    // so a red slider crossing a grey would throw HUE to red and leave it there.
+                    // Rounded to what a drag gives: the readout prints whatever it is handed, and
+                    // 0.1666667 runs out of its box.
+                    if (ns > 0f && nv > 0f) hueSlider.SetValueWithoutNotify(Round3(nh));
+                    if (nv > 0f) satSlider.SetValueWithoutNotify(Round3(ns));
+                    valSlider.SetValueWithoutNotify(Round3(nv));
+                }
+                if (writeRgb)
+                {
+                    redSlider.SetValueWithoutNotify(Mathf.Round(rgb.r * 255f));
+                    greenSlider.SetValueWithoutNotify(Mathf.Round(rgb.g * 255f));
+                    blueSlider.SetValueWithoutNotify(Mathf.Round(rgb.b * 255f));
                 }
                 syncing = false;
                 if (onChanged != null) onChanged(hex);
             };
 
-            Action<float> applyFromSliders = _ =>
+            Action<float> applyFromHsv = _ =>
             {
                 if (syncing) return;
-                apply(Color.HSVToRGB(hueSlider.value, satSlider.value, valSlider.value), true, false);
+                apply(Color.HSVToRGB(hueSlider.value, satSlider.value, valSlider.value), true, false, true);
             };
-            picker.Add(GameUI.SliderInput("HUE", 0f, 1f, h, 3, applyFromSliders, out hueSlider));
-            picker.Add(GameUI.SliderInput("SATURATION", 0f, 1f, s, 3, applyFromSliders, out satSlider));
-            picker.Add(GameUI.SliderInput("BRIGHTNESS", 0f, 1f, v, 3, applyFromSliders, out valSlider));
+            Action<float> applyFromRgb = _ =>
+            {
+                if (syncing) return;
+                apply(new Color(redSlider.value / 255f, greenSlider.value / 255f, blueSlider.value / 255f),
+                    true, true, false);
+            };
+            picker.Add(GameUI.SliderInput("HUE", 0f, 1f, h, 3, applyFromHsv, out hueSlider));
+            picker.Add(GameUI.SliderInput("SATURATION", 0f, 1f, s, 3, applyFromHsv, out satSlider));
+            picker.Add(GameUI.SliderInput("BRIGHTNESS", 0f, 1f, v, 3, applyFromHsv, out valSlider));
+            picker.Add(GameUI.SliderInput("RED", 0f, 255f, startColor.r * 255f, 0, applyFromRgb, out redSlider));
+            picker.Add(GameUI.SliderInput("GREEN", 0f, 255f, startColor.g * 255f, 0, applyFromRgb, out greenSlider));
+            picker.Add(GameUI.SliderInput("BLUE", 0f, 255f, startColor.b * 255f, 0, applyFromRgb, out blueSlider));
             GameUI.SpaceRows(picker);
 
             // The field is delayed, so this runs on Enter or when it loses focus.
@@ -278,12 +300,13 @@ namespace CustomScoreboard.UI
                 string normalized = NormalizeHex(typed);
                 if (normalized == null)
                 {
-                    // Not a colour: put back what the sliders say rather than accept garbage.
-                    hexField.SetValueWithoutNotify("#" + ColorUtility.ToHtmlStringRGB(
-                        Color.HSVToRGB(hueSlider.value, satSlider.value, valSlider.value)));
+                    // Not a colour: put back what the sliders say rather than accept garbage. The
+                    // RGB ones, because those are whole steps of the hex itself.
+                    hexField.SetValueWithoutNotify("#" + ColorUtility.ToHtmlStringRGB(new Color(
+                        redSlider.value / 255f, greenSlider.value / 255f, blueSlider.value / 255f)));
                     return;
                 }
-                apply(ParseHexOrWhite(normalized), true, true);
+                apply(ParseHexOrWhite(normalized), true, true, true);
             });
 
             pickButton.clicked += () =>
@@ -303,6 +326,11 @@ namespace CustomScoreboard.UI
             if (!enabled) container.SetEnabled(false);
 
             return container;
+        }
+
+        private static float Round3(float value)
+        {
+            return Mathf.Round(value * 1000f) / 1000f;
         }
 
         // ========== BUTTON GRID (Tests tab) ==========

@@ -41,6 +41,7 @@ namespace CustomScoreboard.UI
                 case ScorebugFeature.TimeBoxWidth:   // the clock block's width
                 case ScorebugFeature.TeamLogos:
                 case ScorebugFeature.Shots:
+                case ScorebugFeature.Flip:
                     return true;
                 default:
                     return false;  // the colour bars are 10px, so a gradient has nowhere to go
@@ -60,24 +61,29 @@ namespace CustomScoreboard.UI
             float clockWidth = Mathf.Max(0f, c.timeBoxWidth);
 
             var m = new ScorebugMetrics();
-            m.BlueLeft = 0f;
-            m.BlueWidth = TabWidth / 2f;
-            m.LeagueLeft = TabWidth / 2f;
-            m.LeagueWidth = 0f;
-            m.RedLeft = TabWidth / 2f;
-            m.RedWidth = TabWidth / 2f;
-            // The clock block is a second row under the leading corner, not a column of the tab.
-            m.PeriodLeft = 0f;
-            m.PeriodWidth = clockWidth;
-            m.TimeLeft = 0f;
-            m.TimeWidth = clockWidth;
-
             // The wider of the two rows, not the tab alone. The lower row is the clock block with
             // the shots box beside it, and TIME BOX WIDTH drives the clock, so past about 222 that
             // row is the longer one - reporting the tab's 300 then left the shots box hanging off
             // the right of a bug that the popups, the overlays and the goal wipe had all been cut
             // to 300 for, so none of them reached it.
             m.Width = Mathf.Max(TabWidth, clockWidth + ShotsWidth);
+
+            // Flipped, both rows line up on the right instead of the left, with the clock under
+            // the trailing corner. The tab itself is drawn the same either way.
+            bool flipped = Flipped(c);
+            float tab = flipped ? m.Width - TabWidth : 0f;
+            m.BlueLeft = tab;
+            m.BlueWidth = TabWidth / 2f;
+            m.LeagueLeft = m.BlueRight;
+            m.LeagueWidth = 0f;
+            m.RedLeft = m.BlueRight;
+            m.RedWidth = TabWidth / 2f;
+            // The clock block is a second row under a corner, not a column of the tab.
+            m.PeriodLeft = flipped ? m.Width - clockWidth : 0f;
+            m.PeriodWidth = clockWidth;
+            m.TimeLeft = m.PeriodLeft;
+            m.TimeWidth = clockWidth;
+
             m.ContentHeight = TabHeight + ClockHeight;
             m.Height = m.ContentHeight;
             m.PopupSlideTo = m.ContentHeight;
@@ -99,16 +105,28 @@ namespace CustomScoreboard.UI
             container.style.alignItems = Align.FlexStart;
         }
 
+        /// <summary>The two rows separately: they are different lengths, so the bug is an L.</summary>
+        public override void Silhouette(ScorebugMetrics m, ScoreboardConfig c, System.Collections.Generic.List<Rect> into)
+        {
+            if (m == null || into == null) return;
+            bool flipped = Flipped(c);
+            float lower = m.TimeWidth + ShotsWidth;
+            into.Add(new Rect(flipped ? m.Width - TabWidth : 0f, 0f, TabWidth, TabHeight));
+            into.Add(new Rect(flipped ? m.Width - lower : 0f, TabHeight, lower, ClockHeight));
+        }
+
         public override void Build(ScorebugBuildContext ctx, ScorebugParts parts)
         {
             var c = ctx.Config;
             var m = ctx.Metrics;
+            bool flipped = Flipped(c);
 
             var tab = Box(TabWidth, TabHeight,
                 Faded(Hex(c.periodBoxColorHex, new Color(0.1f, 0.1f, 0.1f, 1f)), c));
             tab.style.flexDirection = FlexDirection.Row;
             tab.style.overflow = Overflow.Hidden;
             Border(tab, c, Hex(c.periodBoxBorderColorHex, new Color(0.05f, 0.05f, 0.05f, 1f)));
+            if (flipped) tab.style.alignSelf = Align.FlexEnd;
             ctx.Container.Add(tab);
 
             var blueBar = Box(ColorBarWidth, TabHeight, Faded(ctx.BlueTeamColor, c));
@@ -158,11 +176,13 @@ namespace CustomScoreboard.UI
             tab.Add(dash);
             tab.Add(redHalf);
 
-            // Second row: the clock block below the leading corner, with the shots beside it.
+            // Second row: the clock block below the leading corner, with the shots beside it -
+            // or the trailing corner, flipped, with the shots on the inside of it still.
             // Both sit in a row of their own so the shots cannot push the clock out of the
             // corner it belongs in.
             var lower = new VisualElement();
-            lower.style.flexDirection = FlexDirection.Row;
+            lower.style.flexDirection = flipped ? FlexDirection.RowReverse : FlexDirection.Row;
+            if (flipped) lower.style.alignSelf = Align.FlexEnd;
             lower.style.flexShrink = 0f;
             lower.pickingMode = PickingMode.Ignore;
             ctx.Container.Add(lower);
@@ -248,16 +268,9 @@ namespace CustomScoreboard.UI
         /// </summary>
         private static VisualElement Crest(ScorebugBuildContext ctx, ScorebugParts parts, bool blue)
         {
-            var chip = Box(ctx.Metrics.LogoAreaWidth, ctx.Metrics.LogoAreaHeight, Color.clear);
-            chip.name = LogoChipName;
+            var chip = CrestChip(ctx, parts, blue);
             chip.style.marginLeft = 4;
             chip.style.marginRight = 4;
-
-            var logo = TeamLogo(blue ? ctx.BlueLogo : ctx.RedLogo, ctx.Metrics, ctx.Config, blue);
-            chip.Add(logo);
-
-            if (blue) parts.BlueTeamLogo = logo;
-            else parts.RedTeamLogo = logo;
             return chip;
         }
     }

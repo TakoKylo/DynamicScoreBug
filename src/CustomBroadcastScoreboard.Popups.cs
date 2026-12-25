@@ -140,6 +140,9 @@ namespace CustomScoreboard.UI
                 slide.Well.style.top = place.WellTop;
                 slide.Well.style.width = place.WellWidth;
                 slide.Well.style.height = place.WellHeight;
+                // Out from under the referee's strip when that is out: see ShiftWells.
+                slide.Well.EnableInClassList(SidewaysWellClass, place.Horizontal);
+                ShiftWell(slide.Well);
             }
 
             slide.Horizontal = place.Horizontal;
@@ -184,6 +187,7 @@ namespace CustomScoreboard.UI
             var c = liveConfig ?? config;
             _blueStatSlide = RefreshStatPopupWell(blueStatPopup, true, c);
             _redStatSlide = RefreshStatPopupWell(redStatPopup, false, c);
+            PlaceStrips();
         }
 
         private PopupSlide RefreshStatPopupWell(VisualElement popup, bool blue, ScoreboardConfig c)
@@ -652,9 +656,22 @@ namespace CustomScoreboard.UI
             productionSection.style.bottom = 0;
             productionSection.style.flexDirection = FlexDirection.Column;
             productionSection.style.justifyContent = Justify.Center;
-            productionSection.style.paddingLeft = 10;
-            productionSection.style.borderLeftWidth = 1;
-            productionSection.style.borderLeftColor = new Color(0.3f, 0.3f, 0.3f);
+            // The rule and its air go on whichever side the teams are: the credits hang under
+            // the clock, and FLIP LAYOUT puts the clock first.
+            var rule = new Color(0.3f, 0.3f, 0.3f);
+            if (Metrics.LineupProductionLeft < Metrics.LineupBlueLeft)
+            {
+                productionSection.style.paddingLeft = 6;
+                productionSection.style.paddingRight = 10;
+                productionSection.style.borderRightWidth = 1;
+                productionSection.style.borderRightColor = rule;
+            }
+            else
+            {
+                productionSection.style.paddingLeft = 10;
+                productionSection.style.borderLeftWidth = 1;
+                productionSection.style.borderLeftColor = rule;
+            }
             
             // Play-by-Play (title LEFT, name RIGHT)
             VisualElement pbpRow = new VisualElement();
@@ -970,7 +987,8 @@ namespace CustomScoreboard.UI
         /// </summary>
         private UnityEngine.Font GetUIFont()
         {
-            return ScorebugFont.Resolve(config != null ? config.scorebugFontName : null);
+            return MemeText.Override(config)
+                ?? ScorebugFont.Resolve(config != null ? config.scorebugFontName : null);
         }
     }
 }

@@ -20,11 +20,22 @@
 // system fonts) and applied through style.unityFontDefinition, which takes precedence over
 // unityFont. ApplyTo is what every label goes through; it falls back to unityFont for the game's
 // own font, whose asset the panel already has.
+//
+// WHERE THE NAMES COME FROM
+//
+// TextCore opens a system font by family and style ("Calibri", "Bold Italic"), and both have to
+// match what the font file itself says. Font.GetOSInstalledFontNames gives one flat name, and
+// taking that apart by guessing lost two kinds of font: every "X Bold Italic" (split at the last
+// space it asks for the italic of a family called "X Bold") and any whose upright face is not
+// called Regular (Cascadia Code's is "Roman"). So the list is read from TextCore's own table of
+// installed faces, which has the two halves apart already, and a name is matched against that.
 
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using UnityEngine;
 using UnityEngine.UIElements;
+using UnityEngine.TextCore.LowLevel;
 using UnityEngine.TextCore.Text;
 
 namespace CustomScoreboard.UI
@@ -51,6 +62,31 @@ namespace CustomScoreboard.UI
         // rasterises an atlas; the scorebug asks for its font on every rebuild and every popup.
         private static readonly Dictionary<string, Typeface> ByName =
             new Dictionary<string, Typeface>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>One installed face, named the way TextCore looks it up.</summary>
+        private struct Face
+        {
+            public string Family;
+            public string Style;
+        }
+
+        // The styles a family's ordinary upright face goes by, best first. Nearly all say
+        // Regular; the rest are what the fonts that do not say it use instead.
+        private static readonly string[] UprightStyles = { "Regular", "Roman", "Normal", "Book", "Text" };
+
+        // Fonts Windows ships that cannot draw a scorebug: the ones whose letters are missing or
+        // are pictures instead (Symbol's are Greek), and the colour emoji font, which TextCore
+        // cannot build this kind of asset from. Only kept out of the picker - a config that names
+        // one still gets it.
+        private static readonly HashSet<string> NotForText = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "Marlett", "Segoe MDL2 Assets", "Segoe Fluent Icons", "Segoe UI Emoji",
+            "Symbol", "Webdings", "Wingdings", "Wingdings 2", "Wingdings 3"
+        };
+
+        // Read once: the table only changes when a font is installed, and Unity does not see
+        // that until the game is reopened either.
+        private static List<Face> installedFaces;
 
         // The asset to draw a given Font object with, for ApplyTo. The builders carry a Font
         // from one end of a rebuild to the other (ScorebugBuildContext.Font, the uiFont local in
@@ -121,38 +157,159 @@ namespace CustomScoreboard.UI
         }
 
         /// <summary>
-        /// The names for the picker: the game font first, then every font the OS reports, sorted
-        /// and with duplicates dropped. Windows lists a family once per style it has installed,
-        /// and the list runs to a hundred and more either way, so the order is the only thing
+        /// The names for the picker: the game font first, then every installed font that can draw
+        /// text, sorted and with duplicates dropped. A family is listed once per style it has
+        /// installed, and the list runs to a hundred and more, so the order is the only thing
         /// that makes a name findable in it.
         /// </summary>
         public static List<string> AvailableNames()
         {
-            var names = new List<string> { GameFontLabel };
-            try
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var sorted = new List<string>();
+
+            List<Face> faces = InstalledFaces();
+            for (int i = 0; i < faces.Count; i++)
             {
-                string[] installed = Font.GetOSInstalledFontNames();
-                if (installed != null)
+                if (NotForText.Contains(faces[i].Family)) continue;
+                string name = NameOf(faces[i]);
+                if (seen.Add(name)) sorted.Add(name);
+            }
+
+            // Only when TextCore's table could not be read: the OS names are a worse list, since
+            // some of them will not resolve, but better than offering nothing.
+            if (faces.Count == 0)
+            {
+                try
                 {
-                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    var sorted = new List<string>();
-                    for (int i = 0; i < installed.Length; i++)
+                    string[] installed = Font.GetOSInstalledFontNames();
+                    for (int i = 0; installed != null && i < installed.Length; i++)
                     {
                         string name = installed[i];
-                        if (string.IsNullOrEmpty(name) || !seen.Add(name)) continue;
-                        sorted.Add(name);
+                        if (string.IsNullOrEmpty(name) || NotForText.Contains(name)) continue;
+                        if (seen.Add(name)) sorted.Add(name);
                     }
-                    sorted.Sort(StringComparer.OrdinalIgnoreCase);
-                    names.AddRange(sorted);
+                }
+                catch (Exception e)
+                {
+                    // No list is not no font: the game font is still there to pick, and a config
+                    // that already names one still resolves.
+                    Debug.LogWarning("[Scoreboard] Could not read the installed fonts: " + e.Message);
+                }
+            }
+
+            sorted.Sort(StringComparer.OrdinalIgnoreCase);
+            sorted.Insert(0, GameFontLabel);
+            return sorted;
+        }
+
+        /// <summary>
+        /// Every face TextCore can open on this PC. FontEngine keeps the table to itself, so it is
+        /// read by reflection; empty when a Unity update has moved it, which every caller takes
+        /// as "go by the OS names instead".
+        /// </summary>
+        private static List<Face> InstalledFaces()
+        {
+            if (installedFaces != null) return installedFaces;
+
+            var faces = new List<Face>();
+            try
+            {
+                const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic
+                    | BindingFlags.Static | BindingFlags.Instance;
+                MethodInfo read = typeof(FontEngine).GetMethod("GetSystemFontReferences", any, null, Type.EmptyTypes, null);
+                var table = read != null ? read.Invoke(null, null) as Array : null;
+                if (table != null)
+                {
+                    Type entry = table.GetType().GetElementType();
+                    FieldInfo family = entry.GetField("familyName", any);
+                    FieldInfo style = entry.GetField("styleName", any);
+                    if (family != null && style != null)
+                    {
+                        foreach (object item in table)
+                        {
+                            var face = new Face
+                            {
+                                Family = family.GetValue(item) as string,
+                                Style = style.GetValue(item) as string ?? ""
+                            };
+                            if (!string.IsNullOrEmpty(face.Family)) faces.Add(face);
+                        }
+                    }
                 }
             }
             catch (Exception e)
             {
-                // No list is not no font: the game font is still there to pick, and a config that
-                // already names one still resolves.
-                Debug.LogWarning("[Scoreboard] Could not read the installed fonts: " + e.Message);
+                Debug.LogWarning("[Scoreboard] Could not read the font table: " + e.Message);
+                faces.Clear();
             }
-            return names;
+
+            installedFaces = faces;
+            return faces;
+        }
+
+        /// <summary>What a face is called in the picker: the family alone for its ordinary face,
+        /// which is what a config has always held for one, and family and style for the rest.</summary>
+        private static string NameOf(Face face)
+        {
+            return face.Style.Length == 0 || Same(face.Style, "Regular") || Same(face.Style, "Roman")
+                ? face.Family
+                : face.Family + " " + face.Style;
+        }
+
+        /// <summary>
+        /// The installed face a name means. The exact name first, then the bare family (its
+        /// upright face, or its first one when it has none), then a family with a shortened
+        /// style: the OS calls Sitka's "Text Italic" just "Sitka Italic", and a config may too.
+        /// </summary>
+        private static bool FindFace(string name, out Face found)
+        {
+            List<Face> faces = InstalledFaces();
+            for (int i = 0; i < faces.Count; i++)
+            {
+                if (!Same(NameOf(faces[i]), name) && !Same(faces[i].Family + " " + faces[i].Style, name)) continue;
+                found = faces[i];
+                return true;
+            }
+
+            int best = -1, bestRank = int.MaxValue;
+            for (int i = 0; i < faces.Count; i++)
+            {
+                if (!Same(faces[i].Family, name)) continue;
+                int rank = Array.FindIndex(UprightStyles, s => Same(s, faces[i].Style));
+                if (rank < 0) rank = UprightStyles.Length;
+                if (rank >= bestRank) continue;
+                best = i;
+                bestRank = rank;
+            }
+
+            for (int i = 0; best < 0 && i < faces.Count; i++)
+            {
+                string family = faces[i].Family + " ";
+                if (!name.StartsWith(family, StringComparison.OrdinalIgnoreCase)) continue;
+                if (faces[i].Style.EndsWith(" " + name.Substring(family.Length), StringComparison.OrdinalIgnoreCase)) best = i;
+            }
+
+            found = best >= 0 ? faces[best] : default(Face);
+            return best >= 0;
+        }
+
+        /// <summary>Whether this computer has a font for a name, without building anything.</summary>
+        public static bool IsInstalled(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+
+            Face face;
+            if (FindFace(name, out face)) return true;
+            if (InstalledFaces().Count > 0) return false;
+
+            // No table to look in, so the OS names, which are what CreateAsset would go by too.
+            try { return Array.Exists(Font.GetOSInstalledFontNames() ?? new string[0], n => Same(n, name)); }
+            catch { return false; }
+        }
+
+        private static bool Same(string a, string b)
+        {
+            return string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
         }
 
         /// <summary>The name to show for what a config holds, so an empty field reads as the default.</summary>
@@ -178,21 +335,26 @@ namespace CustomScoreboard.UI
         }
 
         /// <summary>
-        /// A font asset for an installed family. The name the OS reports is a full name - "Arial",
-        /// "Arial Black", "Segoe UI Semibold" - and TextCore wants the family and the style apart,
-        /// so the whole name is tried as a family first (which is right for "Arial Black", a
-        /// family of its own) and then split at its last space (which is right for "Segoe UI
-        /// Semibold"). Last, the legacy route, for a font the family lookup cannot place.
+        /// A font asset for an installed font, by the face the name matches in TextCore's table.
+        /// Without a table the name is taken apart by guessing instead: whole as a family, then
+        /// split at each space from the right, which places "Segoe UI Semibold" on the first try
+        /// and "Calibri Bold Italic" on the second. Last, the legacy route, for a font neither
+        /// can place.
         /// </summary>
         private static FontAsset CreateAsset(string name)
         {
-            FontAsset asset = FromFamily(name, "Regular");
-            if (asset != null) return asset;
-
-            int space = name.LastIndexOf(' ');
-            if (space > 0)
+            FontAsset asset = null;
+            Face face;
+            if (FindFace(name, out face))
             {
-                asset = FromFamily(name.Substring(0, space), name.Substring(space + 1));
+                asset = FromFamily(face.Family, face.Style);
+                if (asset != null) return asset;
+            }
+            else if (InstalledFaces().Count == 0)
+            {
+                asset = FromFamily(name, "Regular");
+                for (int space = name.LastIndexOf(' '); asset == null && space > 0; space = name.LastIndexOf(' ', space - 1))
+                    asset = FromFamily(name.Substring(0, space), name.Substring(space + 1));
                 if (asset != null) return asset;
             }
 

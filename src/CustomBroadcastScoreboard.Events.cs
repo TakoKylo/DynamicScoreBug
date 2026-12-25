@@ -106,6 +106,7 @@ namespace CustomScoreboard.UI
             {
                 DebugLog("[CustomScoreboard] Left the server");
                 TurnOff();
+                ClearNotices();
                 _originalScoreboardHidden = false; // Reset so we re-hide on next connect
 
                 // The game resets its own GameState on despawn without telling listeners, so

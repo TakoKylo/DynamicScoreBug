@@ -125,6 +125,33 @@ namespace CustomScoreboard.UI
         }
 
         /// <summary>
+        /// Which way LEAGUE LOGO X pushes on this style: 1 as written, -1 mirrored.
+        ///
+        /// Only a flipped layout whose league strip has changed sides mirrors it. Stacked hangs a
+        /// third of its roundel off the outer edge of the bug, and that is an offset in the
+        /// config; with the strip moved to the other side the same number would push the roundel
+        /// inwards, over the team rows.
+        /// </summary>
+        public float LeagueNudgeSign
+        {
+            get { return _leagueNudgeSign; }
+            set { _leagueNudgeSign = value; }
+        }
+        private float _leagueNudgeSign = 1f;
+
+        /// <summary>
+        /// Centre of the league strip down the bug's height, or NaN for the middle of the bug.
+        /// NaN on every bar, whose strip runs the full height; a style that stacks its blocks
+        /// down a column has the strip somewhere in the middle of the pile and says where.
+        /// </summary>
+        public float LeagueCenterY
+        {
+            get { return _leagueCenterY; }
+            set { _leagueCenterY = value; }
+        }
+        private float _leagueCenterY = float.NaN;
+
+        /// <summary>
         /// The chip a style draws its team logos into, when it anchors them rather than placing
         /// them absolutely. Zero means absolute: the classic bar reads blueLogoOffsetX/Y as a
         /// position from its section's top-left corner, which is what those sliders have always
@@ -237,6 +264,26 @@ namespace CustomScoreboard.UI
         public float OverlayHeight { get { return Height; } }
 
         /// <summary>
+        /// Whether the goal and win banners run up the bug instead of across it. A bug several
+        /// times taller than it is wide has no line across it long enough for a team name, so
+        /// the same banner is drawn turned a quarter turn, the way a spine is lettered.
+        /// </summary>
+        public bool OverlayVertical { get; set; }
+
+        /// <summary>
+        /// Whether the banners set their words one under another. A bug too narrow for a line of
+        /// text but too wide to letter like a spine has the height to stack them instead.
+        /// </summary>
+        public bool OverlayStacked { get; set; }
+
+        /// <summary>The angle the banner's text rests at. The rock and the pulse play about it.</summary>
+        public float OverlayTextAngle { get { return OverlayVertical ? -90f : 0f; } }
+
+        /// <summary>The length and thickness of the strip the banner's text is set in.</summary>
+        public float OverlayTextLength { get { return OverlayVertical ? OverlayHeight : OverlayWidth; } }
+        public float OverlayTextThickness { get { return OverlayVertical ? OverlayWidth : OverlayHeight; } }
+
+        /// <summary>
         /// Type size for GOAL! and the win banner, so the wipe fills its bug instead of
         /// overhanging it. This was a hardcoded 48, which is right for classic's 40px rows and
         /// far too big for a 26px Minimal bar - the text spilled past both ends of the bug it was
@@ -255,8 +302,11 @@ namespace CustomScoreboard.UI
         {
             get
             {
-                float fromHeight = ContentHeight * 1.2f;
-                float fromWidth = Width * 0.095f;
+                // Turned on its side, the bug's width is what the letters stand in and its height
+                // is what the line runs along. Less of the width than a bar gives of its height:
+                // the pulse grows the text sideways here, towards the two near edges.
+                float fromHeight = OverlayVertical ? Width * 0.5f : ContentHeight * 1.2f;
+                float fromWidth = OverlayTextLength * 0.095f;
                 return Mathf.Clamp(Mathf.RoundToInt(Mathf.Min(fromHeight, fromWidth)), 10, 64);
             }
         }
@@ -285,14 +335,22 @@ namespace CustomScoreboard.UI
         /// about 4px under a 440px capsule - legible in a screenshot, not in a game. A narrow
         /// scorebug now gets a layout drawn for it rather than a wide one squeezed into it.
         /// </summary>
-        public float CenteredPopupWidth { get { return Width; } }
+        public float CenteredPopupWidth { get { return CardWidth > 0f ? CardWidth : Width; } }
 
         /// <summary>
-        /// Zero: a centred popup starts at the scorebug's own left edge. Kept as a named value
-        /// because the lineup's columns are positioned relative to the popup, and reading them
-        /// off this says which coordinate space they are in.
+        /// A width of the style's own for those popups, or zero for the bug's.
+        ///
+        /// For a style whose cards never sit under the bug. A card beside a tall column has
+        /// nothing to line its width up with, and cut to the column's own hundred pixels it
+        /// could not hold a name.
         /// </summary>
-        public float CenteredPopupLeft { get { return 0f; } }
+        public float CardWidth { get; set; }
+
+        /// <summary>
+        /// Where a centred popup starts: the scorebug's own left edge, unless the style's bottom
+        /// edge is shorter than the bug and starts further in. Goes with <see cref="CardWidth"/>.
+        /// </summary>
+        public float CenteredPopupLeft { get; set; }
 
         /// <summary>Classic's width: the one every popup's type sizes were chosen at.</summary>
         public const float ClassicPopupWidth = 780f;
@@ -305,7 +363,11 @@ namespace CustomScoreboard.UI
         /// </summary>
         public bool CompactPopups
         {
-            get { return Width > 0f && LineupReadableWidth > 0f && Width < LineupReadableWidth; }
+            get
+            {
+                return CenteredPopupWidth > 0f && LineupReadableWidth > 0f
+                    && CenteredPopupWidth < LineupReadableWidth;
+            }
         }
 
         /// <summary>
@@ -328,8 +390,8 @@ namespace CustomScoreboard.UI
         {
             get
             {
-                if (Width <= 0f) return 1f;
-                return Mathf.Clamp(Width / ClassicPopupWidth, 0.62f, 1f);
+                if (CenteredPopupWidth <= 0f) return 1f;
+                return Mathf.Clamp(CenteredPopupWidth / ClassicPopupWidth, 0.62f, 1f);
             }
         }
 
@@ -400,13 +462,12 @@ namespace CustomScoreboard.UI
                 p.WellHeight = h;
                 // Where the style asked for, else: a popup shorter than the bug lines up with the
                 // middle of it rather than sitting against an edge, and one taller than the bug
-                // hangs off the edge that keeps it on the screen - down from the bug's top edge
-                // normally, up from its bottom edge where a popup would be sliding up anyway,
-                // which is to say wherever down would run off the bottom of the screen.
+                // hangs over by the same share of the excess as the bug sits down the screen -
+                // all of it below a bug at the top, all of it above one at the bottom. That is
+                // the rule the bug itself is placed by, so a card that fits the screen is on it.
                 p.WellTop = !float.IsNaN(sideTop) ? sideTop
                     : h <= Height ? Mathf.Round((Height - h) / 2f)
-                    : PopupsSlideUp ? Height - h
-                    : 0f;
+                    : Mathf.Round((Height - h) * Mathf.Clamp01(ScreenY / 100f));
                 p.WellLeft = exit == ScorebugPopupExit.Right ? Width : -w;
                 p.Rest = exit == ScorebugPopupExit.Right ? -w : w;
                 p.Out = 0f;
@@ -422,6 +483,74 @@ namespace CustomScoreboard.UI
             p.Out = 0f;
             return p;
         }
+
+        // ---- the referee's strip ----
+        //
+        // Where the calls and the penalty clocks come out - see
+        // CustomBroadcastScoreboard.Notices. One strip along the straight part of the edge the
+        // popups leave by, or a tab a team out of the side for the styles with no such edge.
+
+        /// <summary>The straight part of the bug's open edge.</summary>
+        public float StripLeft { get; set; }
+        public float StripWidth { get; set; }
+
+        /// <summary>Whether each team has a tab of its own out of the side instead.</summary>
+        public bool StripSideways { get; set; }
+
+        /// <summary>Which side each team's tab leaves by, and how far down the bug it starts.</summary>
+        public ScorebugPopupExit BlueStripExit { get; set; }
+        public ScorebugPopupExit RedStripExit { get; set; }
+        public float BlueStripTop { get; set; }
+        public float RedStripTop { get; set; }
+
+        /// <summary>How wide a team's tab is: a number, a name cut short and a clock.</summary>
+        public const float StripTabWidth = 170f;
+
+        /// <summary>
+        /// Finds the straight part of the edge the strip comes out of, from the style's own
+        /// outline: the whole of it on a plain bar, short of the round ends on a capsule, and the
+        /// second row's own width on Touchline.
+        /// </summary>
+        private void FitStrip(ScorebugStyle style, ScoreboardConfig c)
+        {
+            var corners = new System.Collections.Generic.List<Vector2>();
+            var rects = new System.Collections.Generic.List<Rect>();
+            float inset = 0f;
+
+            if (!style.OutlineShape(this, c, corners))
+            {
+                style.Silhouette(this, c, rects);
+                foreach (Rect r in rects)
+                {
+                    corners.Add(new Vector2(r.xMin, r.yMin));
+                    corners.Add(new Vector2(r.xMax, r.yMin));
+                    corners.Add(new Vector2(r.xMax, r.yMax));
+                    corners.Add(new Vector2(r.xMin, r.yMax));
+                }
+                inset = Mathf.Max(0f, style.OverlayCornerRadius);
+            }
+
+            float edge = PopupsSlideUp ? float.MaxValue : float.MinValue;
+            foreach (Vector2 p in corners) edge = PopupsSlideUp ? Mathf.Min(edge, p.y) : Mathf.Max(edge, p.y);
+
+            float left = float.MaxValue, right = float.MinValue;
+            foreach (Vector2 p in corners)
+            {
+                if (Mathf.Abs(p.y - edge) > 0.5f) continue;
+                left = Mathf.Min(left, p.x);
+                right = Mathf.Max(right, p.x);
+            }
+
+            if (right - left - inset * 2f < 1f) { left = 0f; right = Width; inset = 0f; }
+            StripLeft = left + inset;
+            StripWidth = right - left - inset * 2f;
+        }
+
+        /// <summary>
+        /// How far down the screen the bug sits, 0 to 100, for placing a side card taller than
+        /// the bug. Filled in by <see cref="For(ScorebugStyle, ScoreboardConfig)"/>.
+        /// </summary>
+        public float ScreenY { get; set; }
 
         /// <summary>
         /// The exit the popups that span the bug use - the lineup card and the three summaries.
@@ -680,6 +809,9 @@ namespace CustomScoreboard.UI
 
             m.StyleId = s.Id;
             m.PopupsSlideUp = SlideUp(c);
+            // An offset from an old anchor is not a position; it is converted on the first
+            // reposition, and until then the middle is the safe guess.
+            m.ScreenY = ScorebugAnchorLayout.IsAbsolute(c) ? c.scoreboardY : 50f;
 
             // Every popup leaves vertically to begin with, which is what every style did before
             // there was a choice, and then the style is asked. Set here rather than in each
@@ -696,7 +828,10 @@ namespace CustomScoreboard.UI
             m.BlueStatPopupTop = float.NaN;
             m.RedStatPopupTop = float.NaN;
             m.CardPopupTop = float.NaN;
+            m.BlueStripExit = vertical;
+            m.RedStripExit = vertical;
             s.ApplyPopupExits(m, c);
+            m.FitStrip(s, c);
 
             return m;
         }

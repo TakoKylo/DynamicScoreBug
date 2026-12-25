@@ -1,12 +1,12 @@
 {
-  "formatVersion": 8,
+  "formatVersion": 9,
   "teamPresets": [
     {
       "presetName": "BLU",
       "teamName": "BLU",
-      "teamColorHex": "#FFFFFF",
-      "teamTextColorHex": "#00205b",
-      "borderColorHex": "#00205b",
+      "teamColorHex": "#00205b",
+      "teamTextColorHex": "#FFFFFF",
+      "borderColorHex": "#FFFFFF",
       "gradientLeftColorHex": "#FFFFFF",
       "gradientRightColorHex": "#000000",
       "logoFile": "leaguelogo.png",
@@ -34,6 +34,40 @@
       "minimapPlayerColorHex": "",
       "minimapNumberColorHex": "",
       "trlPresetName": ""
+    },
+    {
+      "presetName": "BLU (NO LOGO)",
+      "teamName": "BLU",
+      "teamColorHex": "#00205b",
+      "teamTextColorHex": "#FFFFFF",
+      "borderColorHex": "#FFFFFF",
+      "gradientLeftColorHex": "#FFFFFF",
+      "gradientRightColorHex": "#000000",
+      "logoFile": "",
+      "logoWidth": 50,
+      "logoHeight": 50,
+      "logoOffsetX": 0,
+      "logoOffsetY": 0,
+      "minimapPlayerColorHex": "",
+      "minimapNumberColorHex": "",
+      "trlPresetName": ""
+    },
+    {
+      "presetName": "RED (NO LOGO)",
+      "teamName": "RED",
+      "teamColorHex": "#ce1126",
+      "teamTextColorHex": "#FFFFFF",
+      "borderColorHex": "#FFFFFF",
+      "gradientLeftColorHex": "#FFFFFF",
+      "gradientRightColorHex": "#000000",
+      "logoFile": "",
+      "logoWidth": 50,
+      "logoHeight": 50,
+      "logoOffsetX": 0,
+      "logoOffsetY": 0,
+      "minimapPlayerColorHex": "",
+      "minimapNumberColorHex": "",
+      "trlPresetName": ""
     }
   ],
   "sizePresets": [
@@ -46,6 +80,20 @@
       "scoreboardY": 0,
       "scoreboardScale": 1.5,
       "leagueLogoFile": "PPHL.png",
+      "leagueLogoOffsetX": 0,
+      "leagueLogoOffsetY": 0,
+      "leagueLogoWidth": 50,
+      "leagueLogoHeight": 50
+    },
+    {
+      "presetName": "Classic (no logo)",
+      "styleId": "classic",
+      "scorebugAnchor": "TopCenter",
+      "scorebugPositionUnits": "screen",
+      "scoreboardX": 50,
+      "scoreboardY": 0,
+      "scoreboardScale": 1.5,
+      "leagueLogoFile": "",
       "leagueLogoOffsetX": 0,
       "leagueLogoOffsetY": 0,
       "leagueLogoWidth": 50,

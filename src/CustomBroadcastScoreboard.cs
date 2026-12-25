@@ -494,6 +494,7 @@ namespace CustomScoreboard.UI
                 
                 // The bounce, its clip player and the VideoPlayer and RenderTexture behind it.
                 DisposeMemeMode();
+                Integration.RulesetPenalties.HideLabels(false);
 
                 // Stop log monitoring
                 isMonitoringLog = false;
@@ -830,6 +831,7 @@ namespace CustomScoreboard.UI
             redStatPopup = null;
             blueStatLabel = null;
             redStatLabel = null;
+            _strips.Clear();
 
             isInitialized = false;
         }
@@ -1053,7 +1055,7 @@ namespace CustomScoreboard.UI
         {
             if (blueScoreLabel != null)
             {
-                blueScoreLabel.text = score.ToString();
+                blueScoreLabel.text = MemeText.Score(score, config);
             }
         }
 
@@ -1061,7 +1063,7 @@ namespace CustomScoreboard.UI
         {
             if (redScoreLabel != null)
             {
-                redScoreLabel.text = score.ToString();
+                redScoreLabel.text = MemeText.Score(score, config);
             }
         }
         

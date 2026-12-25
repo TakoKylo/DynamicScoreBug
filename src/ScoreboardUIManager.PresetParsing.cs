@@ -79,9 +79,21 @@ namespace CustomScoreboard.UI
 
                 if (File.Exists(configPath))
                 {
-                    var loaded = ParsePresetsJson(File.ReadAllText(configPath));
+                    string json = File.ReadAllText(configPath);
+                    var loaded = ParsePresetsJson(json);
                     if (loaded.teamPresets.Count > 0 || loaded.sizePresets.Count > 0)
                     {
+                        // Once, and written straight back so the file says it has happened: a
+                        // player who deletes one of the new presets must not get it again on the
+                        // next start. Only for a file that read cleanly at both lists - writing
+                        // back one that is broken halfway would lose whatever is past the break.
+                        if (loaded.formatVersion < 9
+                            && ExtractArray(json, "teamPresets") != null
+                            && ExtractArray(json, "sizePresets") != null)
+                        {
+                            UpgradeShippedPresets(loaded);
+                            SavePresetsConfig(loaded);
+                        }
                         Debug.Log("[Scoreboard] Loaded presets - Team: " + loaded.teamPresets.Count + ", Size: " + loaded.sizePresets.Count);
                         return loaded;
                     }
@@ -263,6 +275,7 @@ namespace CustomScoreboard.UI
                 if (string.IsNullOrEmpty(p.styleId)) p.styleId = d.styleId;
                 p.scorebugAnchor = ParseStringValue(objJson, "scorebugAnchor", d.scorebugAnchor);
                 if (string.IsNullOrEmpty(p.scorebugAnchor)) p.scorebugAnchor = d.scorebugAnchor;
+                p.flipLayout = ParseBoolValue(objJson, "flipLayout", d.flipLayout);
                 p.scorebugPositionUnits = ParseStringValue(objJson, "scorebugPositionUnits", d.scorebugPositionUnits);
                 if (string.IsNullOrEmpty(p.scorebugPositionUnits)) p.scorebugPositionUnits = d.scorebugPositionUnits;
                 p.scoreboardX = ParseFloatValue(objJson, "scoreboardX", d.scoreboardX);
@@ -498,6 +511,17 @@ namespace CustomScoreboard.UI
             return fallback;
         }
 
+        // true or false, quoted or not, in any case. Anything else is the fallback.
+        private static bool ParseBoolValue(string json, string key, bool fallback)
+        {
+            int start = FindValueStart(json, key);
+            if (start < 0 || start >= json.Length) return fallback;
+            if (json[start] == '"') start++;
+            if (string.Compare(json, start, "true", 0, 4, StringComparison.OrdinalIgnoreCase) == 0) return true;
+            if (string.Compare(json, start, "false", 0, 5, StringComparison.OrdinalIgnoreCase) == 0) return false;
+            return fallback;
+        }
+
         private static int ParseIntValue(string json, string key, int fallback)
         {
             float f = ParseFloatValue(json, key, fallback);
@@ -580,6 +604,7 @@ namespace CustomScoreboard.UI
                     sb.AppendLine("      \"presetName\": " + Q(p.presetName ?? "Size Preset") + ",");
                     sb.AppendLine("      \"styleId\": " + Q(string.IsNullOrEmpty(p.styleId) ? "classic" : p.styleId) + ",");
                     sb.AppendLine("      \"scorebugAnchor\": " + Q(string.IsNullOrEmpty(p.scorebugAnchor) ? "TopCenter" : p.scorebugAnchor) + ",");
+                    sb.AppendLine("      \"flipLayout\": " + (p.flipLayout ? "true" : "false") + ",");
                     sb.AppendLine("      \"scorebugPositionUnits\": " + Q(string.IsNullOrEmpty(p.scorebugPositionUnits) ? ScorebugAnchorLayout.Screen : p.scorebugPositionUnits) + ",");
                     sb.AppendLine("      \"scoreboardX\": " + F(p.scoreboardX) + ",");
                     sb.AppendLine("      \"scoreboardY\": " + F(p.scoreboardY) + ",");
@@ -658,8 +683,8 @@ namespace CustomScoreboard.UI
         // ========== DEFAULTS ==========
 
         /// <summary>
-        /// What a player with no presets file starts with: the two sides of the bar, and the
-        /// layout the mod ships drawn the way it ships it. Kept in step with the
+        /// What a player with no presets file starts with: the two sides of the bar and the
+        /// layout the mod ships, each with a plain version that has no logo. Kept in step with the
         /// ScoreboardPresets.json beside the DLL, which is what most people actually get - this
         /// is the fallback for anyone whose copy is missing or unreadable.
         /// </summary>
@@ -669,29 +694,9 @@ namespace CustomScoreboard.UI
 
             if (presets.teamPresets.Count == 0)
             {
-                presets.teamPresets.Add(new TeamPreset
-                {
-                    presetName = "BLU",
-                    teamName = "BLU",
-                    teamColorHex = "#FFFFFF",
-                    teamTextColorHex = "#00205b",
-                    borderColorHex = "#00205b",
-                    gradientLeftColorHex = "#FFFFFF",
-                    gradientRightColorHex = "#000000",
-                    logoFile = "leaguelogo.png"
-                });
-
-                presets.teamPresets.Add(new TeamPreset
-                {
-                    presetName = "RED",
-                    teamName = "RED",
-                    teamColorHex = "#ce1126",
-                    teamTextColorHex = "#FFFFFF",
-                    borderColorHex = "#FFFFFF",
-                    gradientLeftColorHex = "#FFFFFF",
-                    gradientRightColorHex = "#000000",
-                    logoFile = "leaguelogo.png"
-                });
+                presets.teamPresets.Add(ShippedBlue());
+                presets.teamPresets.Add(ShippedRed());
+                AddShippedPlainTeams(presets);
             }
 
             if (presets.sizePresets.Count == 0)
@@ -708,7 +713,97 @@ namespace CustomScoreboard.UI
                     scorebugAnchor = ScorebugAnchorLayout.Default,
                     leagueLogoFile = "PPHL.png"
                 });
+                AddShippedPlainLayout(presets);
             }
+        }
+
+        private static TeamPreset ShippedBlue()
+        {
+            return new TeamPreset
+            {
+                presetName = "BLU",
+                teamName = "BLU",
+                teamColorHex = "#00205b",
+                teamTextColorHex = "#FFFFFF",
+                borderColorHex = "#FFFFFF",
+                gradientLeftColorHex = "#FFFFFF",
+                gradientRightColorHex = "#000000",
+                logoFile = "leaguelogo.png"
+            };
+        }
+
+        private static TeamPreset ShippedRed()
+        {
+            return new TeamPreset
+            {
+                presetName = "RED",
+                teamName = "RED",
+                teamColorHex = "#ce1126",
+                teamTextColorHex = "#FFFFFF",
+                borderColorHex = "#FFFFFF",
+                gradientLeftColorHex = "#FFFFFF",
+                gradientRightColorHex = "#000000",
+                logoFile = "leaguelogo.png"
+            };
+        }
+
+        private const string PlainSuffix = " (NO LOGO)";
+        private const string PlainLayoutName = "Classic (no logo)";
+
+        private static void AddShippedPlainTeams(PresetsConfig presets)
+        {
+            foreach (var team in new[] { ShippedBlue(), ShippedRed() })
+            {
+                team.presetName += PlainSuffix;
+                team.logoFile = "";
+                if (!presets.teamPresets.Any(p => SameName(p.presetName, team.presetName)))
+                    presets.teamPresets.Add(team);
+            }
+        }
+
+        private static void AddShippedPlainLayout(PresetsConfig presets)
+        {
+            if (presets.sizePresets.Any(p => SameName(p.presetName, PlainLayoutName))) return;
+            presets.sizePresets.Add(new SizePreset
+            {
+                presetName = PlainLayoutName,
+                styleId = ScorebugStyleRegistry.Classic.Id,
+                scorebugAnchor = ScorebugAnchorLayout.Default,
+                leagueLogoFile = ""
+            });
+        }
+
+        private static bool SameName(string a, string b)
+        {
+            return string.Equals((a ?? "").Trim(), b, StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Brings a player's own presets file up to what the mod ships now. The shipped file is
+        /// only copied in when there is no file at all, so without this nobody who already has
+        /// the mod would ever see a change to it.
+        ///
+        /// BLU is only recoloured while it is still exactly the preset that shipped - white with
+        /// navy text - and the plain presets are only added under names that are free, so nothing
+        /// a player made or edited is touched. Colours already on the scorebug are not either.
+        /// </summary>
+        private static void UpgradeShippedPresets(PresetsConfig presets)
+        {
+            foreach (var p in presets.teamPresets)
+            {
+                if (!SameName(p.presetName, "BLU") || !SameName(p.teamColorHex, "#FFFFFF")
+                    || !SameName(p.teamTextColorHex, "#00205b") || !SameName(p.borderColorHex, "#00205b"))
+                    continue;
+
+                var now = ShippedBlue();
+                p.teamColorHex = now.teamColorHex;
+                p.teamTextColorHex = now.teamTextColorHex;
+                p.borderColorHex = now.borderColorHex;
+            }
+
+            AddShippedPlainTeams(presets);
+            AddShippedPlainLayout(presets);
+            presets.formatVersion = PresetsConfig.CurrentFormatVersion;
         }
     }
 }

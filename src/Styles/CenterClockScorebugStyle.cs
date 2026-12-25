@@ -155,13 +155,17 @@ namespace CustomScoreboard.UI
                 blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f)));
             MaybeGradient(chip, TeamWidth, c, blue);
 
-            var logoChip = Box(ctx.Metrics.LogoAreaWidth, ctx.Metrics.LogoAreaHeight, Color.clear);
-            logoChip.name = LogoChipName;
-            var logo = TeamLogo(blue ? ctx.BlueLogo : ctx.RedLogo, ctx.Metrics, c, blue);
-            logoChip.Add(logo);
+            var logoChip = CrestChip(ctx, parts, blue);
 
             var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 15, text, ctx.Font);
             abbr.style.marginLeft = 4;
+            // With no crest the abbreviation is what sits in the chip's rounded outer end, and
+            // the same 4 pixels that spaced it off a crest would put it into the corner.
+            if (!HasCrests(c))
+            {
+                if (blue) abbr.style.marginLeft = 14;
+                else abbr.style.marginRight = 14;
+            }
 
             var score = Text("0", 28, text, ctx.Font);
             score.style.flexGrow = 1f;
@@ -175,13 +179,13 @@ namespace CustomScoreboard.UI
 
             if (blue)
             {
-                parts.BlueTeamLogo = logo;
+
                 parts.BlueNameLabel = abbr;
                 parts.BlueScoreLabel = score;
             }
             else
             {
-                parts.RedTeamLogo = logo;
+
                 parts.RedNameLabel = abbr;
                 parts.RedScoreLabel = score;
             }

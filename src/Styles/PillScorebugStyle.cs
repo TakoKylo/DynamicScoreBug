@@ -38,6 +38,7 @@ namespace CustomScoreboard.UI
                 case ScorebugFeature.TeamLogos:
                 case ScorebugFeature.Gradients:
                 case ScorebugFeature.Shots:
+                case ScorebugFeature.Flip:
                     return true;
                 default:
                     return false;
@@ -50,6 +51,13 @@ namespace CustomScoreboard.UI
 
         public override float PopupCornerRadius { get { return 12f; } }
 
+        /// <summary>The capsule, without the drop shadow the container also makes room for.</summary>
+        public override void Silhouette(ScorebugMetrics m, ScoreboardConfig c, System.Collections.Generic.List<Rect> into)
+        {
+            if (m == null || into == null) return;
+            into.Add(new Rect(0f, 0f, m.Width, Height));
+        }
+
         public override float RecommendedScale { get { return 2.4f; } }
         public override float RecommendedTimeWidth { get { return 120f; } }
 
@@ -59,19 +67,21 @@ namespace CustomScoreboard.UI
             float time = Mathf.Max(0f, c.timeBoxWidth);
 
             var m = new ScorebugMetrics();
-            m.BlueLeft = 0f;
+            // Flipped, the clock takes the leading end of the capsule.
+            bool flipped = Flipped(c);
+            m.BlueLeft = flipped ? time : 0f;
             m.BlueWidth = ChipWidth + ScoreWidth / 2f;
-            m.RedLeft = m.BlueWidth;
+            m.RedLeft = m.BlueRight;
             m.RedWidth = ChipWidth + ScoreWidth / 2f;
-            m.LeagueLeft = m.BlueWidth;
+            m.LeagueLeft = m.BlueRight;
             m.LeagueWidth = 0f;
             // The period reads small inside the clock block, so both report that block.
-            m.PeriodLeft = m.RedRight;
+            m.PeriodLeft = flipped ? 0f : m.RedRight;
             m.PeriodWidth = time;
-            m.TimeLeft = m.RedRight;
+            m.TimeLeft = m.PeriodLeft;
             m.TimeWidth = time;
 
-            m.Width = m.TimeLeft + time;
+            m.Width = ChipWidth * 2f + ScoreWidth + time;
             m.ContentHeight = Height;
             // The shadow hangs below the capsule, so the container has to be tall enough for it.
             m.Height = Height + ShadowOffset;
@@ -126,7 +136,7 @@ namespace CustomScoreboard.UI
             Round(pill, radius);
             ctx.Container.Add(pill);
 
-            parts.BlueSection = TeamChip(ctx, parts, true, radius);
+            parts.BlueSection = TeamChip(ctx, parts, true);
             pill.Add(parts.BlueSection);
 
             // The two scores and the dash between them, over the capsule's own dark fill.
@@ -144,10 +154,11 @@ namespace CustomScoreboard.UI
             parts.BlueScoreLabel = blueScore;
             parts.RedScoreLabel = redScore;
 
-            parts.RedSection = TeamChip(ctx, parts, false, radius);
+            parts.RedSection = TeamChip(ctx, parts, false);
             pill.Add(parts.RedSection);
 
-            // Clock block at the trailing end: the period small above the clock.
+            // Clock block at the trailing end, or the leading one flipped: the period small above
+            // the clock.
             var clock = Box(m.TimeWidth, Height,
                 Faded(Hex(c.timeBoxColorHex, new Color(0.3f, 0.3f, 0.3f, 1f)), c));
             clock.style.flexDirection = FlexDirection.Column;
@@ -157,13 +168,20 @@ namespace CustomScoreboard.UI
             var time = Text("5:00", 20, Hex(c.timeTextColorHex, Color.white), ctx.Font);
             clock.Add(period);
             clock.Add(time);
-            pill.Add(clock);
+            bool flipped = Flipped(c);
+            if (flipped) pill.Insert(0, clock);
+            else pill.Add(clock);
 
-            // The capsule's trailing round belongs to whatever is actually last in the row. The
-            // red chip used to take it unconditionally, which cut a rounded notch into the middle
-            // of the capsule and left the clock sitting past it looking like a separate box.
-            // With TIME BOX WIDTH at zero there is no clock, so the chip is last after all.
-            var trailing = m.TimeWidth > 0f ? clock : parts.RedSection;
+            // The capsule's two rounds belong to whatever is actually at its ends. The red chip
+            // used to take the trailing one unconditionally, which cut a rounded notch into the
+            // middle of the capsule and left the clock sitting past it looking like a separate
+            // box. With TIME BOX WIDTH at zero there is no clock, so a chip is at the end after
+            // all.
+            bool clockShows = m.TimeWidth > 0f;
+            var leading = flipped && clockShows ? clock : parts.BlueSection;
+            var trailing = !flipped && clockShows ? clock : parts.RedSection;
+            leading.style.borderTopLeftRadius = radius;
+            leading.style.borderBottomLeftRadius = radius;
             trailing.style.borderTopRightRadius = radius;
             trailing.style.borderBottomRightRadius = radius;
 
@@ -173,7 +191,7 @@ namespace CustomScoreboard.UI
             parts.TimeLabel = time;
         }
 
-        private static VisualElement TeamChip(ScorebugBuildContext ctx, ScorebugParts parts, bool blue, float radius)
+        private static VisualElement TeamChip(ScorebugBuildContext ctx, ScorebugParts parts, bool blue)
         {
             var c = ctx.Config;
             Color text = blue ? ctx.BlueTextColor : ctx.RedTextColor;
@@ -187,16 +205,11 @@ namespace CustomScoreboard.UI
             chip.style.overflow = Overflow.Hidden;
             chip.style.paddingLeft = 6;
             chip.style.paddingRight = 6;
-            // The leading chip carries the capsule's leading round; its inner edge runs square
-            // into the score block. The trailing round is applied by Build, to whichever element
-            // ends up last in the row.
-            if (blue) { chip.style.borderTopLeftRadius = radius; chip.style.borderBottomLeftRadius = radius; }
+            // Square here; the capsule's rounds are applied by Build, to whichever elements end
+            // up first and last in the row.
             MaybeGradient(chip, ChipWidth, c, blue);
 
-            var logoChip = Box(ctx.Metrics.LogoAreaWidth, ctx.Metrics.LogoAreaHeight, Color.clear);
-            logoChip.name = LogoChipName;
-            var logo = TeamLogo(blue ? ctx.BlueLogo : ctx.RedLogo, ctx.Metrics, c, blue);
-            logoChip.Add(logo);
+            var logoChip = CrestChip(ctx, parts, blue);
 
             var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 16, text, ctx.Font);
             abbr.style.flexGrow = 1f;
@@ -213,13 +226,13 @@ namespace CustomScoreboard.UI
 
             if (blue)
             {
-                parts.BlueTeamLogo = logo;
+
                 parts.BlueNameLabel = abbr;
                 parts.BlueShotLabel = shotLabel;
             }
             else
             {
-                parts.RedTeamLogo = logo;
+
                 parts.RedNameLabel = abbr;
                 parts.RedShotLabel = shotLabel;
             }

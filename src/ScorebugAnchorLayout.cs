@@ -283,19 +283,83 @@ namespace CustomScoreboard.UI
             ApplyPosition(container, c.scoreboardX, c.scoreboardY, c.scoreboardScale);
         }
 
+
         /// <summary>
-        /// Positions the scorebug at an X and Y that are NOT the ones in the config, in the same
-        /// 0..100 screen space the sliders use. For meme mode, which drives the bug around the
-        /// screen frame by frame and must not write where it has got to into the config: the
-        /// stored position is what the bug goes back to the moment meme mode stops, so a driver
-        /// that moved it by editing scoreboardX would scribble over the user's own placement and
-        /// save it. Clamped and laid out by exactly the same formula as Apply, so a bug at 0 or
-        /// 100 here sits where the sliders' own extremes would put it.
+        /// Positions the scorebug for a frame of meme mode: the same 0..100 space, with a turn, a
+        /// stretch and a nudge on top.
+        ///
+        /// Meme mode must not write where the bug has got to into the config: the stored position
+        /// is what it goes back to the moment meme mode stops, and a driver that moved it by
+        /// editing scoreboardX would scribble over the user's own placement and save it.
+        ///
+        /// The sum lands where Apply would put it, but it is written entirely into translate.
+        /// Apply's percentages of left and top are LAYOUT, and layout rounds to whole pixels
+        /// while the percentage in translate does not, so a bug moved a fraction of a pixel a
+        /// frame was a rounded number plus an unrounded one: it crept and jumped by turns. A
+        /// transform is never rounded, and changing only the transform costs no layout pass
+        /// either.
+        ///
+        /// Everything turns and stretches about the middle of the bug, which is why the position
+        /// is worked out as a centre and not as a corner.
         /// </summary>
-        public static void ApplyAt(VisualElement container, float x, float y, float scale)
+        public static void ApplyPose(VisualElement container, ScoreboardConfig c, ScorebugMetrics metrics,
+            float x, float y, float angle, Vector2 stretch, Vector2 nudge)
         {
-            if (container == null) return;
-            ApplyPosition(container, x, y, scale);
+            if (container == null || c == null) return;
+
+            Vector2 size;
+            Vector2 free;
+            if (!TryFreeSpan(container, c, metrics, out size, out free))
+            {
+                ApplyPosition(container, x, y, c.scoreboardScale);
+                return;
+            }
+
+            float scale = c.scoreboardScale > 0f ? c.scoreboardScale : 1f;
+            Vector2 centre = new Vector2(
+                EdgeMargin + Mathf.Clamp(x, 0f, 100f) / 100f * free.x + size.x * scale / 2f + nudge.x,
+                EdgeMargin + Mathf.Clamp(y, 0f, 100f) / 100f * free.y + size.y * scale / 2f + nudge.y);
+
+            container.style.right = StyleKeyword.Auto;
+            container.style.bottom = StyleKeyword.Auto;
+            container.style.marginLeft = 0f;
+            container.style.marginTop = 0f;
+            container.style.left = 0f;
+            container.style.top = 0f;
+            container.style.transformOrigin = new TransformOrigin(Length.Percent(50f), Length.Percent(50f));
+            container.style.translate = new StyleTranslate(new Translate(
+                new Length(centre.x - size.x / 2f), new Length(centre.y - size.y / 2f)));
+            container.style.rotate = new StyleRotate(new Rotate(angle));
+            container.style.scale = new StyleScale(new Scale(new Vector2(scale * stretch.x, scale * stretch.y)));
+        }
+
+        /// <summary>
+        /// The bug's own size and the room left over for it to sit in, both in panel units. The
+        /// room is negative on an axis the bug is bigger than; false before the panel is laid out.
+        /// </summary>
+        private static bool TryFreeSpan(VisualElement container, ScoreboardConfig c, ScorebugMetrics metrics,
+            out Vector2 size, out Vector2 free)
+        {
+            size = Vector2.zero;
+            free = Vector2.zero;
+
+            var panel = container != null ? container.parent : null;
+            if (panel == null || c == null) return false;
+
+            float screenW = panel.resolvedStyle.width;
+            float screenH = panel.resolvedStyle.height;
+            // Written this way round because a size that is not known yet is NaN, and every
+            // comparison with NaN is false.
+            if (!(screenW > 0f) || !(screenH > 0f)) return false;
+
+            float scale = c.scoreboardScale > 0f ? c.scoreboardScale : 1f;
+            size.x = metrics != null && metrics.Width > 0f ? metrics.Width : container.resolvedStyle.width;
+            size.y = metrics != null && metrics.Height > 0f ? metrics.Height : container.resolvedStyle.height;
+            if (float.IsNaN(size.x) || float.IsNaN(size.y)) return false;
+
+            free.x = screenW - size.x * scale - 2f * EdgeMargin;
+            free.y = screenH - size.y * scale - 2f * EdgeMargin;
+            return true;
         }
 
         /// <summary>
@@ -310,24 +374,10 @@ namespace CustomScoreboard.UI
         /// </summary>
         public static Vector2 TravelSpan(VisualElement container, ScoreboardConfig c, ScorebugMetrics metrics)
         {
-            if (container == null || c == null) return Vector2.zero;
-
-            var panel = container.parent;
-            if (panel == null) return Vector2.zero;
-
-            float screenW = panel.resolvedStyle.width;
-            float screenH = panel.resolvedStyle.height;
-            if (float.IsNaN(screenW) || float.IsNaN(screenH) || screenW <= 0f || screenH <= 0f)
-                return Vector2.zero;
-
-            float scale = c.scoreboardScale > 0f ? c.scoreboardScale : 1f;
-            float bugW = metrics != null && metrics.Width > 0f ? metrics.Width : container.resolvedStyle.width;
-            float bugH = metrics != null && metrics.Height > 0f ? metrics.Height : container.resolvedStyle.height;
-            if (float.IsNaN(bugW) || float.IsNaN(bugH)) return Vector2.zero;
-
-            return new Vector2(
-                Mathf.Max(0f, screenW - bugW * scale - 2f * EdgeMargin),
-                Mathf.Max(0f, screenH - bugH * scale - 2f * EdgeMargin));
+            Vector2 size;
+            Vector2 free;
+            if (!TryFreeSpan(container, c, metrics, out size, out free)) return Vector2.zero;
+            return new Vector2(Mathf.Max(0f, free.x), Mathf.Max(0f, free.y));
         }
 
         /// <summary>
@@ -361,6 +411,7 @@ namespace CustomScoreboard.UI
             container.style.translate = new StyleTranslate(
                 new Translate(Length.Percent(-x), Length.Percent(-y)));
             container.style.transformOrigin = new TransformOrigin(Length.Percent(x), Length.Percent(y));
+            container.style.rotate = new StyleRotate(new Rotate(0f)); // meme mode's, if it was on
             container.style.scale = new StyleScale(new Scale(new Vector2(scale, scale)));
         }
     }

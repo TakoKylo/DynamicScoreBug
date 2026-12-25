@@ -9,6 +9,154 @@ namespace CustomScoreboard.UI
     public partial class CustomBroadcastScoreboard
     {
         // ============================================
+        // WHAT THE TWO BANNERS SHARE
+        // ============================================
+
+        private const string BannerShapeName = "bannerShape";
+
+        /// <summary>
+        /// Fills a goal or win banner with a team's colour. The banner covers the whole bug, so on
+        /// a style whose bug is not a rectangle the fill is cut to the bug's own outline.
+        /// </summary>
+        private void PaintBanner(VisualElement overlay, Color fill)
+        {
+            var old = overlay.Q<VisualElement>(BannerShapeName);
+            if (old != null) old.RemoveFromHierarchy();
+
+            var corners = new List<Vector2>();
+            bool shaped = Style.OutlineShape(Metrics, config, corners);
+            overlay.style.backgroundColor = shaped ? Color.clear : fill;
+            if (!shaped) return;
+
+            overlay.Insert(0, new ScorebugPoly(corners, fill) { name = BannerShapeName });
+        }
+
+        /// <summary>
+        /// Writes a banner's line. On a style that stacks its banners the words go one under
+        /// another, short ones sharing a line, in the biggest type the longest line has room for.
+        /// </summary>
+        private void SetBannerText(Label label, string text)
+        {
+            if (!Metrics.OverlayStacked)
+            {
+                label.text = text;
+                return;
+            }
+
+            string[] words = text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            int longest = 4;
+            foreach (string word in words) longest = Mathf.Max(longest, word.Length);
+
+            var lines = new List<string>();
+            foreach (string word in words)
+            {
+                int last = lines.Count - 1;
+                if (last >= 0 && lines[last].Length + 1 + word.Length <= longest) lines[last] += " " + word;
+                else lines.Add(word);
+            }
+
+            // Two thirds of an em a letter, and room left for the 1.3x pulse.
+            float across = Metrics.OverlayTextLength / (longest * 0.66f * 1.3f);
+            float down = Metrics.OverlayTextThickness * 0.5f / Mathf.Max(1, lines.Count);
+            float size = Mathf.Min(across, down) * MemeText.Size(config);
+            label.style.fontSize = Mathf.Clamp(Mathf.RoundToInt(size), 10, 64);
+            label.text = string.Join("\n", lines);
+        }
+
+        /// <summary>
+        /// Wipes a banner away left to right: narrower and further right by the same amount, so
+        /// its right edge stays put. A banner cut to a shape is moved back by as much, or the
+        /// shape would slide along with the edge instead of being uncovered by it.
+        /// </summary>
+        private static void WipeBannerOut(VisualElement overlay, float full, float left)
+        {
+            overlay.style.width = left;
+            overlay.style.translate = new StyleTranslate(new Translate(
+                new Length(full - left, LengthUnit.Pixel), new Length(0, LengthUnit.Pixel)));
+
+            var shape = overlay.Q<VisualElement>(BannerShapeName);
+            if (shape != null)
+                shape.style.translate = new StyleTranslate(new Translate(
+                    new Length(left - full, LengthUnit.Pixel), new Length(0, LengthUnit.Pixel)));
+        }
+
+        /// <summary>
+        /// The crest behind a goal or win banner's text, washed in the team's colour. Taken off
+        /// the screen when this team has no logo rather than skipped: the element is kept between
+        /// banners, so leaving it alone would show the other team's crest behind this one's goal.
+        /// </summary>
+        private void DrawBannerCrest(VisualElement overlay, PlayerTeam team, Color fill)
+        {
+            VisualElement crest = overlay.Q<VisualElement>("animationLogoBackground");
+            Texture2D logo = config.showAnimationLogo ? GetTeamLogoTexture(team) : null;
+            Color tint = fill;
+            tint.a = config.animationLogoOpacity;
+
+            // A banner cut to a shape draws the crest itself, so the crest is cut to it as well.
+            var shape = overlay.Q<VisualElement>(BannerShapeName) as ScorebugPoly;
+            if (shape != null)
+                shape.SetPicture(logo, new Vector2(config.animationLogoWidth, config.animationLogoHeight), tint);
+
+            if (logo == null || shape != null)
+            {
+                if (crest != null) crest.style.display = DisplayStyle.None;
+                return;
+            }
+
+            if (crest == null)
+            {
+                crest = new VisualElement();
+                crest.name = "animationLogoBackground";
+                crest.style.position = Position.Absolute;
+                crest.style.alignItems = Align.Center;
+                crest.style.justifyContent = Justify.Center;
+                overlay.Insert(0, crest);
+            }
+
+            crest.style.width = config.animationLogoWidth;
+            crest.style.height = config.animationLogoHeight;
+            SetTeamLogoBackground(crest, logo, tint);
+            crest.style.display = DisplayStyle.Flex;
+        }
+
+        /// <summary>
+        /// Shrinks the league logo away as a banner wipes in. It stands proud of the bug, so it
+        /// would otherwise poke out from behind the banner. Nothing to do on a scorebug without
+        /// one. The tween holds the logo it started with, not the field: a rebuild can replace
+        /// that with nothing at all.
+        /// </summary>
+        private void TuckLeagueLogoAway()
+        {
+            VisualElement logo = leagueLogo;
+            if (logo == null) return;
+
+            DOTween.Kill(logo);
+            DOTween.Sequence()
+                .SetTarget(logo)
+                .Append(DOTween.To(() => 1f, s => {
+                    logo.style.scale = new StyleScale(new Scale(new Vector2(s, s)));
+                    logo.style.opacity = s;
+                }, 0f, 0.3f).SetEase(Ease.InBack))
+                .OnComplete(() => logo.style.display = DisplayStyle.None);
+        }
+
+        /// <summary>Grows the league logo back once a banner has gone.</summary>
+        private void BringLeagueLogoBack()
+        {
+            VisualElement logo = leagueLogo;
+            if (logo == null) return;
+
+            DOTween.Kill(logo);
+            logo.style.display = DisplayStyle.Flex;
+            DOTween.Sequence()
+                .SetTarget(logo)
+                .Append(DOTween.To(() => 0f, s => {
+                    logo.style.scale = new StyleScale(new Scale(new Vector2(s, s)));
+                    logo.style.opacity = s;
+                }, 1f, 0.3f).SetEase(Ease.OutBack));
+        }
+
+        // ============================================
         // WIN ANIMATION METHODS
         // ============================================
         
@@ -24,51 +172,10 @@ namespace CustomScoreboard.UI
             Color winColor = GetTeamColor(winningTeam);
             winColor.a = 1f; // Ensure fully opaque
             
-            winOverlay.style.backgroundColor = winColor;
+            PaintBanner(winOverlay, winColor);
             
-            // Add team logo behind text with translucent team color tint
-            VisualElement logoBackground = winOverlay.Q<VisualElement>("animationLogoBackground");
-            if (logoBackground == null && config.showAnimationLogo)
-            {
-                logoBackground = new VisualElement();
-                logoBackground.name = "animationLogoBackground";
-                logoBackground.style.position = Position.Absolute;
-                logoBackground.style.width = config.animationLogoWidth;
-                logoBackground.style.height = config.animationLogoHeight;
-                logoBackground.style.alignItems = Align.Center;
-                logoBackground.style.justifyContent = Justify.Center;
-                
-                Texture2D teamLogo = GetTeamLogoTexture(winningTeam);
-                if (teamLogo != null)
-                {
-                    SetTeamLogoBackground(logoBackground, teamLogo, winColor);
-                    Color tintColor = winColor;
-                    tintColor.a = config.animationLogoOpacity;
-                    logoBackground.style.unityBackgroundImageTintColor = tintColor;
-                }
-                
-                winOverlay.Insert(0, logoBackground); // Add behind text
-            }
-            else if (logoBackground != null && config.showAnimationLogo)
-            {
-                // Update existing logo
-                Texture2D teamLogo = GetTeamLogoTexture(winningTeam);
-                if (teamLogo != null)
-                {
-                    SetTeamLogoBackground(logoBackground, teamLogo, winColor);
-                }
-                // Update size
-                logoBackground.style.width = config.animationLogoWidth;
-                logoBackground.style.height = config.animationLogoHeight;
-                Color tintColor = winColor;
-                tintColor.a = config.animationLogoOpacity;
-                logoBackground.style.unityBackgroundImageTintColor = tintColor;
-                logoBackground.style.display = DisplayStyle.Flex;
-            }
-            else if (logoBackground != null && !config.showAnimationLogo)
-            {
-                logoBackground.style.display = DisplayStyle.None;
-            }
+            // Team crest behind the text, washed in the team colour
+            DrawBannerCrest(winOverlay, winningTeam, winColor);
             
             // Get team name from config and trim spaces for centered display
             string teamName = GetTeamName(winningTeam).Trim();
@@ -80,11 +187,11 @@ namespace CustomScoreboard.UI
             // Set text based on custom suffix or shutout/normal win
             if (customSuffix != null)
             {
-                winOverlayLabel.text = $"{teamName}{customSuffix}";
+                SetBannerText(winOverlayLabel, $"{teamName}{customSuffix}");
             }
             else
             {
-                winOverlayLabel.text = isShutout ? $"{teamName} SHUTOUT WIN!" : $"{teamName} WINS!";
+                SetBannerText(winOverlayLabel, isShutout ? $"{teamName} SHUTOUT WIN!" : $"{teamName} WINS!");
             }
             
             // Start with width 0 for wipe effect (overlay stays in place).
@@ -98,17 +205,7 @@ namespace CustomScoreboard.UI
             winOverlayLabel.style.translate = new StyleTranslate(new Translate(Length.Percent(0), Length.Percent(0)));
             winOverlayLabel.style.scale = new StyleScale(new Scale(Vector2.one));
             
-            // Animate league logo shrink and disappear
-            if (leagueLogo != null)
-            {
-                DOTween.Sequence()
-                    .SetTarget(leagueLogo)
-                    .Append(DOTween.To(() => 1f, s => {
-                        leagueLogo.style.scale = new StyleScale(new Scale(new Vector2(s, s)));
-                        leagueLogo.style.opacity = s;
-                    }, 0f, 0.3f).SetEase(Ease.InBack))
-                    .OnComplete(() => leagueLogo.style.display = DisplayStyle.None);
-            }
+            TuckLeagueLogoAway();
             
             float targetWidth = Metrics.OverlayWidth;
             float holdDuration = temporary ? 3.0f : 4.5f; // 2x or 3x the goal hold time
@@ -129,7 +226,7 @@ namespace CustomScoreboard.UI
             
             // Add rotation during pulse (runs at same time as scale down)
             mainSequence.Join(DOTween.To(() => 0f, angle => {
-                winOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                winOverlayLabel.style.rotate = BannerAngle(angle);
             }, rockAngle * 0.7f, 0.4f).SetEase(Ease.OutBack));
             
             mainSequence.Append(DOTween.To(() => 1.3f, s => {
@@ -137,29 +234,22 @@ namespace CustomScoreboard.UI
             }, 1.0f, 0.3f));
             
             mainSequence.Join(DOTween.To(() => rockAngle * 0.7f, angle => {
-                winOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                winOverlayLabel.style.rotate = BannerAngle(angle);
             }, 0f, 0.3f));
             
             // Rocking rotation animation during hold (back and forth)
             mainSequence.Append(DOTween.To(() => 0f, angle => {
-                winOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                winOverlayLabel.style.rotate = BannerAngle(angle);
             }, rockAngle, holdDuration * 0.25f).SetEase(Ease.InOutSine))
             .Append(DOTween.To(() => rockAngle, angle => {
-                winOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                winOverlayLabel.style.rotate = BannerAngle(angle);
             }, -rockAngle, holdDuration * 0.5f).SetEase(Ease.InOutSine))
             .Append(DOTween.To(() => -rockAngle, angle => {
-                winOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                winOverlayLabel.style.rotate = BannerAngle(angle);
             }, 0f, holdDuration * 0.25f).SetEase(Ease.InOutSine));
             
-            // Wipe out left-to-right. Overlay is anchored to scoreboardContainer with
-            // left = GoalOverlayLeft; we shift translate-X by (targetWidth - w) so the right
-            // edge stays fixed while the left edge moves rightward.
-            mainSequence.Append(DOTween.To(() => targetWidth, w => {
-                winOverlay.style.width = w;
-                winOverlay.style.translate = new StyleTranslate(new Translate(
-                    new Length(targetWidth - w, LengthUnit.Pixel),
-                    new Length(0, LengthUnit.Pixel)));
-            }, 0f, 0.6f).SetEase(Ease.InCubic))
+            mainSequence.Append(DOTween.To(() => targetWidth,
+                w => WipeBannerOut(winOverlay, targetWidth, w), 0f, 0.6f).SetEase(Ease.InCubic))
             .OnComplete(() => {
                     winOverlay.style.display = DisplayStyle.None;
                     winOverlay.style.width = 0; // ready for next wipe-in
@@ -167,18 +257,9 @@ namespace CustomScoreboard.UI
                         new Length(0, LengthUnit.Pixel),
                         new Length(0, LengthUnit.Pixel)));
                     winOverlayLabel.style.scale = new StyleScale(new Scale(Vector2.one));
-                    winOverlayLabel.style.rotate = new StyleRotate(new Rotate(0f));
+                    winOverlayLabel.style.rotate = BannerAngle(0f);
                     
-                    // Animate league logo grow and reappear
-                    if (leagueLogo != null)
-                    {
-                        leagueLogo.style.display = DisplayStyle.Flex;
-                        DOTween.Sequence()
-                            .Append(DOTween.To(() => 0f, s => {
-                                leagueLogo.style.scale = new StyleScale(new Scale(new Vector2(s, s)));
-                                leagueLogo.style.opacity = s;
-                            }, 1f, 0.3f).SetEase(Ease.OutBack));
-                    }
+                    BringLeagueLogoBack();
                 });
             
             DebugLog($"[CustomScoreboard] Showing win animation for {teamName}, shutout: {isShutout}, temporary: {temporary}");
@@ -242,18 +323,12 @@ namespace CustomScoreboard.UI
             DOTween.Kill(winOverlay);
             DOTween.Kill(winOverlayLabel);
             
-            // Wipe out animation. Anchored coords: shift translate-X by (targetWidth - w)
-            // so the right edge stays fixed while the left edge slides rightward.
             float targetWidth = Metrics.OverlayWidth;
 
             DOTween.Sequence()
                 .SetTarget(winOverlay)
-                .Append(DOTween.To(() => targetWidth, w => {
-                    winOverlay.style.width = w;
-                    winOverlay.style.translate = new StyleTranslate(new Translate(
-                        new Length(targetWidth - w, LengthUnit.Pixel),
-                        new Length(0, LengthUnit.Pixel)));
-                }, 0f, 0.6f).SetEase(Ease.InCubic))
+                .Append(DOTween.To(() => targetWidth,
+                    w => WipeBannerOut(winOverlay, targetWidth, w), 0f, 0.6f).SetEase(Ease.InCubic))
                 .OnComplete(() => {
                     winOverlay.style.display = DisplayStyle.None;
                     winOverlay.style.width = 0;
@@ -261,19 +336,9 @@ namespace CustomScoreboard.UI
                         new Length(0, LengthUnit.Pixel),
                         new Length(0, LengthUnit.Pixel)));
                     winOverlayLabel.style.scale = new StyleScale(new Scale(Vector2.one));
-                    winOverlayLabel.style.rotate = new StyleRotate(new Rotate(0f));
+                    winOverlayLabel.style.rotate = BannerAngle(0f);
                     
-                    // Animate league logo grow and reappear
-                    if (leagueLogo != null)
-                    {
-                        leagueLogo.style.display = DisplayStyle.Flex;
-                        DOTween.Sequence()
-                            .SetTarget(leagueLogo)
-                            .Append(DOTween.To(() => 0f, s => {
-                                leagueLogo.style.scale = new StyleScale(new Scale(new Vector2(s, s)));
-                                leagueLogo.style.opacity = s;
-                            }, 1f, 0.3f).SetEase(Ease.OutBack));
-                    }
+                    BringLeagueLogoBack();
                 });
         }
 
@@ -305,57 +370,15 @@ namespace CustomScoreboard.UI
             Color goalColor = GetTeamColor(team);
             goalColor.a = 1f; // Ensure fully opaque
             
-            goalOverlay.style.backgroundColor = goalColor;
+            PaintBanner(goalOverlay, goalColor);
             
-            // Add team logo behind text with translucent team color tint
-            VisualElement logoBackground = goalOverlay.Q<VisualElement>("animationLogoBackground");
-            if (logoBackground == null && config.showAnimationLogo)
-            {
-                logoBackground = new VisualElement();
-                logoBackground.name = "animationLogoBackground";
-                logoBackground.style.position = Position.Absolute;
-                logoBackground.style.width = config.animationLogoWidth;
-                logoBackground.style.height = config.animationLogoHeight;
-                logoBackground.style.alignItems = Align.Center;
-                logoBackground.style.justifyContent = Justify.Center;
-                
-                Texture2D teamLogo = GetTeamLogoTexture(team);
-                if (teamLogo != null)
-                {
-                    SetTeamLogoBackground(logoBackground, teamLogo, goalColor);
-                }
-                
-                // Apply team color tint with opacity
-                Color tintColor = goalColor;
-                tintColor.a = config.animationLogoOpacity;
-                logoBackground.style.unityBackgroundImageTintColor = tintColor;
-                
-                goalOverlay.Insert(0, logoBackground); // Add behind text
-            }
-            else if (logoBackground != null && config.showAnimationLogo)
-            {
-                // Update existing logo
-                Texture2D teamLogo = GetTeamLogoTexture(team);
-                if (teamLogo != null)
-                {
-                    SetTeamLogoBackground(logoBackground, teamLogo, goalColor);
-                }
-                // Update size
-                logoBackground.style.width = config.animationLogoWidth;
-                logoBackground.style.height = config.animationLogoHeight;
-                Color tintColor = goalColor;
-                tintColor.a = config.animationLogoOpacity;
-                logoBackground.style.unityBackgroundImageTintColor = tintColor;
-                logoBackground.style.display = DisplayStyle.Flex;
-            }
-            else if (logoBackground != null && !config.showAnimationLogo)
-            {
-                logoBackground.style.display = DisplayStyle.None;
-            }
+            // Team crest behind the text, washed in the team colour
+            DrawBannerCrest(goalOverlay, team, goalColor);
             
             // Get team name from config and trim spaces for centered display
             string teamName = GetTeamName(team).Trim();
-            goalOverlayLabel.text = isHatTrick ? $"{teamName} HAT TRICK!" : $"{teamName} GOAL!";
+            SetBannerText(goalOverlayLabel,
+                isHatTrick ? $"{teamName} HAT TRICK!" : $"{teamName} {MemeText.GoalWord(config)}");
             
             // Set text color from config
             Color textColor = GetTeamTextColor(team);
@@ -368,16 +391,7 @@ namespace CustomScoreboard.UI
                 new Length(0, LengthUnit.Pixel), new Length(0, LengthUnit.Pixel)));
             goalOverlay.style.display = DisplayStyle.Flex;
             
-            // Animate league logo shrink and disappear
-            if (leagueLogo != null)
-            {
-                DOTween.Sequence()
-                    .Append(DOTween.To(() => 1f, s => {
-                        leagueLogo.style.scale = new StyleScale(new Scale(new Vector2(s, s)));
-                        leagueLogo.style.opacity = s;
-                    }, 0f, 0.3f).SetEase(Ease.InBack))
-                    .OnComplete(() => leagueLogo.style.display = DisplayStyle.None);
-            }
+            TuckLeagueLogoAway();
             
             // Animate: wipe left-to-right, pulse with rotation, rock text back-and-forth, then wipe away
             float targetWidth = Metrics.OverlayWidth;
@@ -399,7 +413,7 @@ namespace CustomScoreboard.UI
             }, 1.3f, 0.4f).SetEase(Ease.OutBack));
             
             mainSequence.Join(DOTween.To(() => 0f, angle => {
-                goalOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                goalOverlayLabel.style.rotate = BannerAngle(angle);
             }, rockAngle * 0.7f, 0.4f).SetEase(Ease.OutBack));
             
             mainSequence.Append(DOTween.To(() => 1.3f, s => {
@@ -407,26 +421,21 @@ namespace CustomScoreboard.UI
             }, 1.0f, 0.3f));
             
             mainSequence.Join(DOTween.To(() => rockAngle * 0.7f, angle => {
-                goalOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                goalOverlayLabel.style.rotate = BannerAngle(angle);
             }, 0f, 0.3f));
             
             // Rocking rotation animation (back and forth)
             mainSequence.Append(DOTween.To(() => 0f, angle => {
-                goalOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                goalOverlayLabel.style.rotate = BannerAngle(angle);
             }, rockAngle, 0.4f).SetEase(Ease.InOutSine))
                 .Append(DOTween.To(() => rockAngle, angle => {
-                    goalOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                    goalOverlayLabel.style.rotate = BannerAngle(angle);
                 }, -rockAngle, 0.8f).SetEase(Ease.InOutSine))
                 .Append(DOTween.To(() => -rockAngle, angle => {
-                    goalOverlayLabel.style.rotate = new StyleRotate(new Rotate(angle));
+                    goalOverlayLabel.style.rotate = BannerAngle(angle);
                 }, 0f, 0.4f).SetEase(Ease.InOutSine))
-                // Wipe out left-to-right (scoreboard-local; right edge stays fixed via translate)
-                .Append(DOTween.To(() => targetWidth, w => {
-                    goalOverlay.style.width = w;
-                    goalOverlay.style.translate = new StyleTranslate(new Translate(
-                        new Length(targetWidth - w, LengthUnit.Pixel),
-                        new Length(0, LengthUnit.Pixel)));
-                }, 0f, 0.6f).SetEase(Ease.InCubic))
+                .Append(DOTween.To(() => targetWidth,
+                    w => WipeBannerOut(goalOverlay, targetWidth, w), 0f, 0.6f).SetEase(Ease.InCubic))
                 .OnComplete(() => {
                     goalOverlay.style.display = DisplayStyle.None;
                     goalOverlay.style.width = 0;
@@ -434,18 +443,9 @@ namespace CustomScoreboard.UI
                         new Length(0, LengthUnit.Pixel),
                         new Length(0, LengthUnit.Pixel)));
                     goalOverlayLabel.style.scale = new StyleScale(new Scale(Vector2.one));
-                    goalOverlayLabel.style.rotate = new StyleRotate(new Rotate(0f));
+                    goalOverlayLabel.style.rotate = BannerAngle(0f);
                     
-                    // Animate league logo grow and reappear
-                    if (leagueLogo != null)
-                    {
-                        leagueLogo.style.display = DisplayStyle.Flex;
-                        DOTween.Sequence()
-                            .Append(DOTween.To(() => 0f, s => {
-                                leagueLogo.style.scale = new StyleScale(new Scale(new Vector2(s, s)));
-                                leagueLogo.style.opacity = s;
-                            }, 1f, 0.3f).SetEase(Ease.OutBack));
-                    }
+                    BringLeagueLogoBack();
                     
                     isAnimationPlaying = false; // Release animation lock
                     onComplete?.Invoke();

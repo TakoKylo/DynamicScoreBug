@@ -27,7 +27,9 @@ namespace CustomScoreboard.UI
 
         public override bool Supports(ScorebugFeature feature)
         {
-            return true; // the only style with every part
+            // The only style with every part. Side popups are not a part: a 41-pixel bar has no
+            // side to send one out of, and saying otherwise left that switch live and inert here.
+            return feature != ScorebugFeature.SidePopups;
         }
 
         public override ScorebugMetrics Metrics(ScoreboardConfig config)
@@ -36,28 +38,32 @@ namespace CustomScoreboard.UI
 
             // A hand-edited pack can carry a negative width; the sliders cannot. Clamping at zero
             // keeps the running totals monotonic so no section can start left of the one before.
-            float league = Mathf.Max(0f, c.leagueLogoSectionWidth);
+            float league = LeagueStripWidth(c);
             float period = Mathf.Max(0f, c.periodBoxWidth);
             float time = Mathf.Max(0f, c.timeBoxWidth);
 
+            // Flipped, the clock block leads and the teams follow it, still blue then red. The
+            // clock box takes the outer end either way, the mirror of where it has always been.
+            bool flipped = Flipped(c);
+
             var m = new ScorebugMetrics();
 
-            m.BlueLeft = 0f;
+            m.BlueLeft = flipped ? time + period : 0f;
             m.BlueWidth = ScorebugMetrics.TeamSectionWidth;
             m.LeagueLeft = m.BlueRight;
             m.LeagueWidth = league;
             m.RedLeft = m.LeagueLeft + league;
             m.RedWidth = ScorebugMetrics.TeamSectionWidth;
-            m.PeriodLeft = m.RedRight;
+            m.PeriodLeft = flipped ? time : m.RedRight;
             m.PeriodWidth = period;
-            m.TimeLeft = m.PeriodRight;
+            m.TimeLeft = flipped ? 0f : m.PeriodRight;
             m.TimeWidth = time;
 
             // Sum of the section widths, not a constant 780. With a constant, widening the league
             // strip or the clock boxes past that total made the team sections shrink to fit (they
             // have the default flex-shrink), so the sections no longer lined up with the popups
             // placed under them. At the shipped widths this is still exactly 780.
-            m.Width = m.TimeLeft + time;
+            m.Width = flipped ? m.RedRight : m.TimeLeft + time;
             m.ContentHeight = ScorebugMetrics.SectionHeight;
             m.Height = ScorebugMetrics.SectionHeight + ScorebugMetrics.ContainerPadding;
             m.PopupSlideTo = ScorebugMetrics.SectionHeight;
@@ -97,12 +103,24 @@ namespace CustomScoreboard.UI
             return m;
         }
 
+        /// <summary>
+        /// The row rather than the container, which is a pixel taller and leaves half of it above
+        /// and half below - see ScorebugMetrics.ContainerPadding.
+        /// </summary>
+        public override void Silhouette(ScorebugMetrics m, ScoreboardConfig c, System.Collections.Generic.List<Rect> into)
+        {
+            if (m == null || into == null) return;
+            into.Add(new Rect(0f, (m.Height - m.ContentHeight) / 2f, m.Width, m.ContentHeight));
+        }
+
         public override void Build(ScorebugBuildContext ctx, ScorebugParts parts)
         {
+            bool flipped = Flipped(ctx.Config);
+            if (flipped) BuildTimeSection(ctx, parts, true);
             BuildBlueSection(ctx, parts);
-            BuildLeagueLogoSection(ctx, parts);
+            if (ShowsLeagueLogo(ctx.Config)) BuildLeagueLogoSection(ctx, parts);
             BuildRedSection(ctx, parts);
-            BuildTimeSection(ctx, parts);
+            if (!flipped) BuildTimeSection(ctx, parts, false);
         }
 
         private static void BuildBlueSection(ScorebugBuildContext ctx, ScorebugParts parts)
@@ -145,8 +163,7 @@ namespace CustomScoreboard.UI
             }
 
             // Blue team logo
-            var blueTeamLogo = TeamLogo(ctx.BlueLogo, m, c, true);
-            blueSection.Add(blueTeamLogo);
+            AddTeamLogo(blueSection, ctx, parts, true);
 
             // Team name container
             VisualElement blueNameContainer = new VisualElement();
@@ -211,7 +228,7 @@ namespace CustomScoreboard.UI
             ctx.Container.Add(blueSection);
 
             parts.BlueSection = blueSection;
-            parts.BlueTeamLogo = blueTeamLogo;
+
             parts.BlueNameLabel = blueNameLabel;
             parts.BlueScoreLabel = blueScoreLabel;
             parts.BlueShotLabel = blueShotLabel;
@@ -257,8 +274,7 @@ namespace CustomScoreboard.UI
             }
 
             // Red team logo
-            var redTeamLogo = TeamLogo(ctx.RedLogo, m, c, false);
-            redSection.Add(redTeamLogo);
+            AddTeamLogo(redSection, ctx, parts, false);
 
             // Team name container
             VisualElement redNameContainer = new VisualElement();
@@ -323,7 +339,7 @@ namespace CustomScoreboard.UI
             ctx.Container.Add(redSection);
 
             parts.RedSection = redSection;
-            parts.RedTeamLogo = redTeamLogo;
+
             parts.RedNameLabel = redNameLabel;
             parts.RedScoreLabel = redScoreLabel;
             parts.RedShotLabel = redShotLabel;
@@ -355,7 +371,7 @@ namespace CustomScoreboard.UI
             parts.LeagueLogoSection = leagueLogoSection;
         }
 
-        private static void BuildTimeSection(ScorebugBuildContext ctx, ScorebugParts parts)
+        private static void BuildTimeSection(ScorebugBuildContext ctx, ScorebugParts parts, bool flipped)
         {
             var c = ctx.Config;
             var m = ctx.Metrics;
@@ -366,7 +382,8 @@ namespace CustomScoreboard.UI
             // Otherwise popups end up overhanging.
             timeSection.style.width = m.ClockBlockWidth;
             timeSection.style.height = ScorebugMetrics.SectionHeight;
-            timeSection.style.flexDirection = FlexDirection.Row;
+            // Clock outermost at whichever end this is, period between it and the teams.
+            timeSection.style.flexDirection = flipped ? FlexDirection.RowReverse : FlexDirection.Row;
             timeSection.style.flexGrow = 0f;
             timeSection.style.flexShrink = 0f;
             timeSection.pickingMode = PickingMode.Ignore;
@@ -413,11 +430,14 @@ namespace CustomScoreboard.UI
             timeBox.style.justifyContent = Justify.Center;
             timeBox.style.borderTopWidth = c.borderWidth;
             timeBox.style.borderBottomWidth = c.borderWidth;
-            timeBox.style.borderRightWidth = c.borderWidth;
+            // The bug's outer edge, which is the only side of these two boxes that carries one.
+            if (flipped) timeBox.style.borderLeftWidth = c.borderWidth;
+            else timeBox.style.borderRightWidth = c.borderWidth;
             Color timeBorderColor = Hex(c.timeBoxBorderColorHex, new Color(0.2f, 0.2f, 0.2f, 1f));
             timeBorderColor.a = c.scoreboardOpacity;
             timeBox.style.borderTopColor = timeBorderColor;
             timeBox.style.borderBottomColor = timeBorderColor;
+            timeBox.style.borderLeftColor = timeBorderColor;
             timeBox.style.borderRightColor = timeBorderColor;
             timeBox.pickingMode = PickingMode.Ignore;
 

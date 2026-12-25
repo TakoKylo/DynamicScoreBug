@@ -80,7 +80,8 @@ namespace CustomScoreboard.UI
             // the stat popups, the cards and the end-of-game summary. Not the config panel,
             // which is the game's own controls and stays in the game's font.
             //
-            // The list is what Windows has installed, and nothing else: Unity can only build a
+            // The list is what Windows has installed, less the icon and emoji fonts that cannot
+            // draw text (see ScorebugFont.AvailableNames), and nothing else: Unity can only build a
             // runtime font out of an installed one, so there is no scorebugfonts folder to drop
             // a .ttf into the way there is for logos. A font named by a config from another PC
             // stays selected even when it is missing here (MakePickerRow keeps a value it does
@@ -168,34 +169,55 @@ namespace CustomScoreboard.UI
 
             // ---- Logo files ----
             var logoFiles = GetLogoFiles();
+            logoFiles.Insert(0, NoLogoLabel);
             var files = AddCfgSection(container, "Logo files", "PNG files in config/ModHub/Scoreboard/scorebuglogos. Workshop packs drop theirs in here too.");
-            files.Add(MakePickerRow("LEAGUE LOGO FILE",
-                FeatureNote("Logo on the strip between the teams", ScorebugFeature.LeagueStrip),
-                logoFiles, c.leagueLogoFile, value =>
+            // Above the files, because they decide whether the files are used at all. Rebuild
+            // rather than hotswap: the bug closes up over a logo that is not there, so every
+            // width after it changes.
+            files.Add(MakeToggleRow("SHOW TEAM LOGOS",
+                FeatureNote("Draw both teams' logos on the scorebug. Off closes the space up and "
+                    + "keeps the files picked below, whatever preset is applied next. The logo "
+                    + "behind the goal and win animations has its own switch further down",
+                    ScorebugFeature.TeamLogos), c.showTeamLogos, value =>
             {
-                c.leagueLogoFile = value;
+                c.showTeamLogos = value;
+                SaveAndRebuildScoreboard();
+            }, enabled: StyleHas(ScorebugFeature.TeamLogos)));
+            files.Add(MakeToggleRow("SHOW LEAGUE LOGO",
+                FeatureNote("Draw the league logo and the strip it sits on. Off closes the space up "
+                    + "and keeps the file picked below", ScorebugFeature.LeagueStrip), c.showLeagueLogo, value =>
+            {
+                c.showLeagueLogo = value;
+                SaveAndRebuildScoreboard();
+            }, enabled: StyleHas(ScorebugFeature.LeagueStrip)));
+            files.Add(MakePickerRow("LEAGUE LOGO FILE",
+                FeatureNote("Logo on the league strip", ScorebugFeature.LeagueStrip),
+                logoFiles, LogoLabel(c.leagueLogoFile), value =>
+            {
+                c.leagueLogoFile = LogoValue(value);
                 SaveAndHotswapLogos();
             }, enabled: StyleHas(ScorebugFeature.LeagueStrip)));
+            // Not disabled with the style like the league's: a team's logo is also what the goal
+            // and win animations draw, on every style.
             files.Add(MakePickerRow("BLUE TEAM LOGO FILE",
-                FeatureNote(null, ScorebugFeature.TeamLogos), logoFiles, c.blueTeamLogoFile, value =>
+                "Also drawn behind the goal and win animations", logoFiles, LogoLabel(c.blueTeamLogoFile), value =>
             {
-                c.blueTeamLogoFile = value;
+                c.blueTeamLogoFile = LogoValue(value);
                 SaveAndHotswapLogos();
-            }, enabled: StyleHas(ScorebugFeature.TeamLogos)));
+            }));
             files.Add(MakePickerRow("RED TEAM LOGO FILE",
-                FeatureNote(null, ScorebugFeature.TeamLogos), logoFiles, c.redTeamLogoFile, value =>
+                "Also drawn behind the goal and win animations", logoFiles, LogoLabel(c.redTeamLogoFile), value =>
             {
-                c.redTeamLogoFile = value;
+                c.redTeamLogoFile = LogoValue(value);
                 SaveAndHotswapLogos();
-            }, enabled: StyleHas(ScorebugFeature.TeamLogos)));
+            }));
 
             // ---- Logo positions ----
             var positions = AddCfgSection(container, "Logo positions",
                 "Every logo is centred in the room its style gives it and these nudge it from "
                 + "there, so 0 is centred. That room is the whole team section on the Classic Bar "
                 + "and a small crest chip on the other styles, so the same nudge moves a logo "
-                + "further on some styles than others - APPLY STYLE DEFAULTS under STYLES puts "
-                + "every logo back to 50 x 50, centred.");
+                + "further on some styles than others.");
             AddFeatureSliderRow(positions, ScorebugFeature.LeagueStrip, "LEAGUE LOGO X", "Nudge right (+) or left (-) from the centre of the strip", c.leagueLogoOffsetX, -200f, 200f, v => c.leagueLogoOffsetX = v, SaveAndHotswapLogos);
             AddFeatureSliderRow(positions, ScorebugFeature.LeagueStrip, "LEAGUE LOGO Y", "Nudge down (+) or up (-) from the centre of the strip", c.leagueLogoOffsetY, -200f, 200f, v => c.leagueLogoOffsetY = v, SaveAndHotswapLogos);
             AddFeatureSliderRow(positions, ScorebugFeature.TeamLogos, "BLUE LOGO X", "Nudge right (+) or left (-) from the centre of its section", c.blueLogoOffsetX, -1000f, 1000f, v => c.blueLogoOffsetX = v, SaveAndHotswapLogos);
@@ -251,6 +273,21 @@ namespace CustomScoreboard.UI
             // the popups and animations already configured above, so they read better as the
             // last section of this tab than as a fifth header competing with it.
             BuildTestsTab(container);
+        }
+
+        /// <summary>
+        /// What the logo pickers call having no logo, which the config stores as an empty name.
+        /// </summary>
+        private const string NoLogoLabel = "No logo";
+
+        private static string LogoLabel(string file)
+        {
+            return string.IsNullOrWhiteSpace(file) ? NoLogoLabel : file;
+        }
+
+        private static string LogoValue(string label)
+        {
+            return label == NoLogoLabel ? "" : label;
         }
 
         /// <summary>

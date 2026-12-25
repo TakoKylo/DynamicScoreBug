@@ -171,7 +171,9 @@ namespace CustomScoreboard.UI
                 // The inline value, not the resolved one: this runs before the scorebug is
                 // attached to a panel, and an element with no layout yet resolves to nothing.
                 // Every fill the mod paints is set inline, so there is nothing to miss.
-                Color fill = e.style.backgroundColor.value;
+                // A block that is not a rectangle has its fill drawn rather than set.
+                var poly = e as ScorebugPoly;
+                Color fill = poly != null ? poly.Fill : e.style.backgroundColor.value;
                 if (fill.a >= OpaqueEnough) return fill;
             }
             return null;

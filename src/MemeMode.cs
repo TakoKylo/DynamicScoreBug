@@ -5,14 +5,17 @@
 // Entirely client-side and entirely cosmetic: the bug keeps showing the same score, clock and
 // period it always did, and nothing about the travelling is sent anywhere.
 //
+// This class says WHERE the bug is. How it is turned and stretched while it is there is
+// MemePose, what it is coloured is MemeLook, and what it leaves behind it is MemeTrail.
+//
 // WHERE THE POSITION LIVES
 //
 // Not in the config. The driver holds its own X and Y in the same 0..100 screen space the
-// position sliders use, and pushes them at the container through ScorebugAnchorLayout.ApplyAt,
-// which positions without touching the stored numbers. That is the whole reason ApplyAt exists:
-// a driver that moved the bug by writing scoreboardX would scribble over wherever the user had
-// parked it, and the panel's debounced save would then make that permanent. Stop meme mode and
-// Restore() puts the bug back on the pixel it was on, because that pixel was never overwritten.
+// position sliders use, and hands them to the scorebug, which places itself through
+// ScorebugAnchorLayout.ApplyPose without touching the stored numbers. A driver that moved the bug
+// by writing scoreboardX would scribble over wherever the user had parked it, and the panel's
+// debounced save would then make that permanent. Stop meme mode and the bug goes back on the pixel
+// it was on, because that number was never overwritten.
 //
 // WHY SPEED IS CONVERTED PER AXIS
 //
@@ -24,6 +27,13 @@
 // ScorebugAnchorLayout.TravelSpan - so the bug moves at one real speed in both directions and
 // the diagonal stays at the angle it started on.
 //
+// WHY THE FRAME TIME IS SMOOTHED
+//
+// Frames are shown at an even rate and timed at an uneven one: the clock is read whenever the
+// game's own work happens to let it be. Moving by the raw number hands that unevenness to the
+// screen as a small stutter, on a thing whose whole job is to move at a constant speed. It does
+// not have to be on time, only even, so it moves by a running average instead.
+//
 // WHY CORNERS NEED A TOLERANCE
 //
 // A corner is both axes turning at once, and with honest floating-point travel that happens
@@ -34,21 +44,25 @@
 
 using System;
 using UnityEngine;
-using UnityEngine.UIElements;
 
 namespace CustomScoreboard.UI
 {
     /// <summary>
-    /// Drives the scorebug around the screen and reports corner hits. One of these belongs to the
-    /// scorebug; it is ticked from the scorebug's own update and owns no Unity objects, so there
-    /// is nothing to tear down beyond putting the position back.
+    /// Works out where the scorebug has got to and reports the edges it hits. One of these belongs
+    /// to the scorebug; it is ticked from the scorebug's own update and owns no Unity objects.
     /// </summary>
     internal sealed class MemeMode
     {
+        /// <summary>memeMovement: drifts in a straight line and turns at every edge.</summary>
+        public const string MoveDvd = "dvd";
+
+        /// <summary>memeMovement: hops along the bottom of the screen like a ball.</summary>
+        public const string MoveBall = "ball";
+
         /// <summary>
         /// Where the bug is, in the 0..100 screen space the position sliders use. Seeded from the
-        /// configured position the first time meme mode starts, so the bug sets off from where it
-        /// was sitting rather than jumping to a corner.
+        /// configured position, so the bug sets off from where it was sitting rather than jumping
+        /// to a corner.
         /// </summary>
         private float _x, _y;
 
@@ -61,13 +75,19 @@ namespace CustomScoreboard.UI
 
         private bool _running;
 
-        /// <summary>
-        /// The position the bug was parked on when meme mode started, to put it back afterwards.
-        /// Held here rather than re-read from the config at stop time because the panel can edit
-        /// the config while the bug is in flight.
-        /// </summary>
-        private float _restoreX, _restoreY;
-        private bool _hasRestore;
+        /// <summary>Whether it was travelling last frame, to set off afresh when that is switched on.</summary>
+        private bool _travelling;
+
+        private float _smoothDt;
+
+        /// <summary>SPEEDS UP: how many times faster than the slider it is going by now.</summary>
+        private float _frenzy = 1f;
+        private const float FrenzyStep = 1.08f;
+        private const float FrenzyMax = 5f;
+
+        // The ball's hop: how far through it is, and how high this one goes.
+        private float _hop;
+        private float _hopHeight = 80f;
 
         /// <summary>
         /// Which axis bounced most recently and how long ago, for the corner test. Seconds since
@@ -87,30 +107,45 @@ namespace CustomScoreboard.UI
         /// <summary>Raised on a corner hit, with no argument - the scorebug decides what to do.</summary>
         public event Action CornerHit;
 
-        public bool IsRunning => _running;
+        /// <summary>
+        /// Raised on every bounce, corner or not: whether it was a side and whether it was the top
+        /// or bottom, for the re-tint, the squash and the roll.
+        /// </summary>
+        public event Action<bool, bool> Bounced;
 
-        /// <summary>Where the bug is now, 0..100 on each axis. For the config panel's readout.</summary>
-        public Vector2 Position => new Vector2(_x, _y);
+        public bool IsRunning { get { return _running; } }
+
+        /// <summary>Where the bug is now, 0..100 on each axis.</summary>
+        public Vector2 Position { get { return new Vector2(_x, _y); } }
+
+        /// <summary>The evened-out frame time, for the effects that move along with it.</summary>
+        public float SmoothDelta { get { return _smoothDt; } }
 
         /// <summary>
-        /// Starts the bounce from wherever the bug is parked. Safe to call again while running -
-        /// it does nothing, so a config reload does not reset the travel or re-seed the restore
-        /// position with a position the driver itself put there.
+        /// Starts meme mode. Safe to call again while running - it does nothing, so a config
+        /// reload does not reset the travel.
         /// </summary>
         public void Start(ScoreboardConfig c)
         {
             if (_running || c == null) return;
+            _running = true;
+            _travelling = false;
+            _smoothDt = 0f;
+        }
 
-            _restoreX = c.scoreboardX;
-            _restoreY = c.scoreboardY;
-            _hasRestore = true;
+        public void Stop()
+        {
+            _running = false;
+            _travelling = false;
+        }
 
-            _x = Mathf.Clamp(c.scoreboardX, 0f, 100f);
-            _y = Mathf.Clamp(c.scoreboardY, 0f, 100f);
-
-            // A random diagonal, biased away from the axes so the bug actually tours the screen
-            // instead of sliding along one edge. 20 to 70 degrees into whichever quadrant, which
-            // keeps both components meaningful at any aspect ratio.
+        /// <summary>
+        /// Sets off from the parked position on a random diagonal, biased away from the axes so
+        /// the bug actually tours the screen instead of sliding along one edge. 20 to 70 degrees
+        /// into whichever quadrant, which keeps both components meaningful at any aspect ratio.
+        /// </summary>
+        private void SetOff()
+        {
             float angle = UnityEngine.Random.Range(20f, 70f) * Mathf.Deg2Rad;
             _dir = new Vector2(
                 Mathf.Cos(angle) * (UnityEngine.Random.value < 0.5f ? -1f : 1f),
@@ -118,73 +153,115 @@ namespace CustomScoreboard.UI
 
             _lastBounceAxis = -1;
             _lastBounceAge = 0f;
-            _running = true;
+            _frenzy = 1f;
+
+            // Halfway through a hop as high as the bug already is, so the ball starts by falling
+            // from where it was parked.
+            _hop = 0.5f;
+            _hopHeight = Mathf.Clamp(100f - _y, 5f, 100f);
         }
 
         /// <summary>
-        /// Stops the bounce and hands back the position to put the bug back on, or null when it
-        /// was never started. The caller applies it, because only the caller knows whether the
-        /// container is still alive.
+        /// One frame. <paramref name="span"/> is how far the bug can travel in panel units, and is
+        /// zero until the panel has a size, which it does not have for the first frame or two
+        /// after the scorebug is built - then the bug simply stays where it is.
         /// </summary>
-        public Vector2? Stop()
+        public void Tick(ScoreboardConfig c, Vector2 span, float dt)
         {
-            _running = false;
-            if (!_hasRestore) return null;
-            _hasRestore = false;
-            return new Vector2(_restoreX, _restoreY);
-        }
+            if (!_running || c == null) return;
 
-        /// <summary>
-        /// One frame of travel. Does nothing useful until the panel has a size, which it does not
-        /// have for the first frame or two after the scorebug is built - a zero span means the
-        /// bug cannot travel, and returning early leaves it where it is rather than dividing by
-        /// zero and flinging it off the screen.
-        /// </summary>
-        public void Tick(VisualElement container, ScoreboardConfig c, ScorebugMetrics metrics, float dt)
-        {
-            if (!_running || container == null || c == null) return;
-            if (dt <= 0f || dt > 0.25f) dt = Mathf.Clamp(dt, 0f, 0.25f); // a hitch must not teleport it
-            if (dt <= 0f) return;
+            // Capped, so a hitch slows it down for a moment instead of teleporting it.
+            float raw = Mathf.Clamp(dt, 0f, 0.1f);
+            _smoothDt = _smoothDt <= 0f ? raw : Mathf.Lerp(_smoothDt, raw, 0.12f);
 
-            Vector2 span = ScorebugAnchorLayout.TravelSpan(container, c, metrics);
-            if (span.x <= 0f && span.y <= 0f) return;
+            if (!c.memeBounce || !_travelling)
+            {
+                // A config still carrying a legacy offset has no position to read yet, and is
+                // drawn in the middle until it is converted - see ScorebugAnchorLayout.Apply.
+                bool parked = ScorebugAnchorLayout.IsAbsolute(c);
+                _x = parked ? Mathf.Clamp(c.scoreboardX, 0f, 100f) : 50f;
+                _y = parked ? Mathf.Clamp(c.scoreboardY, 0f, 100f) : 50f;
+                _travelling = false;
+                if (!c.memeBounce) return;
 
-            float speed = Mathf.Max(1f, c.memeSpeed);
+                _travelling = true;
+                SetOff();
+            }
 
-            // Panel units a second into percent a second, per axis. An axis with no room left -
-            // a bug scaled up until it fills the screen - simply does not travel on that axis
-            // rather than bouncing in place at infinite speed.
-            float rateX = span.x > 0f ? speed / span.x * 100f : 0f;
-            float rateY = span.y > 0f ? speed / span.y * 100f : 0f;
+            if (_smoothDt <= 0f || (span.x <= 0f && span.y <= 0f)) return;
+
+            if (!c.memeSpeedsUp) _frenzy = 1f;
+            float speed = Mathf.Max(1f, c.memeSpeed) * _frenzy;
 
             // The corner window is a distance expressed as a time, so it has to be recomputed as
             // the speed and the span change. Tolerance 0 means exact corners only, which is the
             // same as a window of zero: the two turns must land on the same frame.
             _cornerWindow = c.memeCornerTolerance > 0f ? c.memeCornerTolerance / speed : 0f;
 
-            _x += _dir.x * rateX * dt;
-            _y += _dir.y * rateY * dt;
+            bool ball = string.Equals(c.memeMovement, MoveBall, StringComparison.OrdinalIgnoreCase);
+            bool bouncedX = Along(ref _x, ref _dir.x, span.x, speed, _smoothDt);
+            bool bouncedY = ball ? Hop(span.y, speed, _smoothDt) : Along(ref _y, ref _dir.y, span.y, speed, _smoothDt);
+            if (!bouncedX && !bouncedY)
+            {
+                if (_lastBounceAxis >= 0) _lastBounceAge += _smoothDt;
+                return;
+            }
 
-            bool bouncedX = false, bouncedY = false;
+            _frenzy = Mathf.Min(FrenzyMax, _frenzy * FrenzyStep);
+            bool corner = ResolveCorner(bouncedX, bouncedY, _smoothDt);
 
-            if (_x <= 0f) { _x = -_x; _dir.x = Mathf.Abs(_dir.x); bouncedX = true; }
-            else if (_x >= 100f) { _x = 200f - _x; _dir.x = -Mathf.Abs(_dir.x); bouncedX = true; }
+            if (Bounced != null) Bounced(bouncedX, bouncedY);
+            if (corner)
+            {
+                _frenzy = 1f;
+                if (CornerHit != null) CornerHit();
+            }
+        }
 
-            if (_y <= 0f) { _y = -_y; _dir.y = Mathf.Abs(_dir.y); bouncedY = true; }
-            else if (_y >= 100f) { _y = 200f - _y; _dir.y = -Mathf.Abs(_dir.y); bouncedY = true; }
+        /// <summary>
+        /// One axis of the drift: panel units a second into percent a second, and a turn at either
+        /// end. An axis with no room left - a bug scaled up until it fills the screen - does not
+        /// travel rather than bouncing in place at infinite speed.
+        /// </summary>
+        private static bool Along(ref float at, ref float direction, float span, float speed, float dt)
+        {
+            if (span <= 0f) return false;
+            at += direction * speed / span * 100f * dt;
+
+            bool bounced = false;
+            if (at <= 0f) { at = -at; direction = Mathf.Abs(direction); bounced = true; }
+            else if (at >= 100f) { at = 200f - at; direction = -Mathf.Abs(direction); bounced = true; }
 
             // Reflecting about the wall can overshoot the far side when the bug is travelling
             // faster than the span is long, which is only reachable with a silly speed on a tiny
             // span - clamp rather than let it leave the screen.
-            _x = Mathf.Clamp(_x, 0f, 100f);
-            _y = Mathf.Clamp(_y, 0f, 100f);
+            at = Mathf.Clamp(at, 0f, 100f);
+            return bounced;
+        }
 
-            ScorebugAnchorLayout.ApplyAt(container, _x, _y, c.scoreboardScale);
+        /// <summary>
+        /// The ball: up from the bottom and back down on a parabola, each hop a new height. A
+        /// higher hop takes longer, the way it does under one gravity, and BOUNCE SPEED sets how
+        /// quickly the whole thing runs. True on the frame it lands.
+        /// </summary>
+        private bool Hop(float span, float speed, float dt)
+        {
+            if (span <= 0f) return false;
 
-            bool corner = ResolveCorner(bouncedX, bouncedY, dt);
+            // Two seconds for a hop the height of the screen at the shipped speed.
+            float seconds = Mathf.Max(0.15f, 2f * Mathf.Sqrt(_hopHeight / 100f) * Mathf.Sqrt(120f / speed));
+            _hop += dt / seconds;
 
-            if (bouncedX || bouncedY) OnBounced();
-            if (corner && CornerHit != null) CornerHit();
+            bool landed = _hop >= 1f;
+            if (landed)
+            {
+                _hop = Mathf.Min(_hop - 1f, 0.5f);
+                _hopHeight = UnityEngine.Random.Range(45f, 100f);
+            }
+
+            float fromPeak = _hop * 2f - 1f;
+            _y = 100f - _hopHeight * (1f - fromPeak * fromPeak);
+            return landed;
         }
 
         /// <summary>
@@ -206,8 +283,6 @@ namespace CustomScoreboard.UI
                 if (_lastBounceAge > _cornerWindow) _lastBounceAxis = -1;
             }
 
-            if (!bouncedX && !bouncedY) return false;
-
             int axis = bouncedX ? 0 : 1;
 
             // The other axis turned recently enough: a corner, and the pending bounce is spent so
@@ -221,14 +296,6 @@ namespace CustomScoreboard.UI
             _lastBounceAxis = axis;
             _lastBounceAge = 0f;
             return false;
-        }
-
-        /// <summary>Raised on every bounce, corner or not, for the re-tint.</summary>
-        public event Action Bounced;
-
-        private void OnBounced()
-        {
-            if (Bounced != null) Bounced();
         }
 
         /// <summary>

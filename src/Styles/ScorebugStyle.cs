@@ -43,7 +43,12 @@ namespace CustomScoreboard.UI
         /// tall styles offer it: on a 41px bar a card beside the bug is a tower next to a line,
         /// and there is nothing for it to be beside.
         /// </summary>
-        SidePopups
+        SidePopups,
+        /// <summary>
+        /// A layout with two different ends, so there is something for FLIP LAYOUT to swap. The
+        /// symmetrical styles do not have it: Center Clock and Hoops read the same both ways.
+        /// </summary>
+        Flip
     }
 
     /// <summary>
@@ -82,6 +87,12 @@ namespace CustomScoreboard.UI
         /// </summary>
         public readonly List<VisualElement> ExtraPeriodToned = new List<VisualElement>();
 
+        /// <summary>
+        /// Blocks with no text on them that follow SCOREBOARD OPACITY as a whole, whatever colours
+        /// they are drawn in: a frame, a stripe, a divider. Built solid, faded by their own opacity.
+        /// </summary>
+        public readonly List<VisualElement> Trim = new List<VisualElement>();
+
         public VisualElement BlueTeamLogo;
         public VisualElement RedTeamLogo;
         public Label BlueNameLabel;
@@ -103,6 +114,22 @@ namespace CustomScoreboard.UI
         /// still behind the bug itself, now in front of its shadow.
         /// </summary>
         public VisualElement PopupsInFrontOf;
+
+        /// <summary>
+        /// A panel the style keeps for the referee's calls, or null to have them come out in the
+        /// strip under the bug. The call is written over the panel for as long as it is up, and
+        /// <see cref="NoticeReplaces"/> - and the league logo, if the style stands it there - is
+        /// hidden to make room for it. See CustomBroadcastScoreboard.Notices.
+        /// </summary>
+        public VisualElement NoticePanel;
+        public VisualElement NoticeReplaces;
+        public bool NoticeReplacesLeagueLogo;
+        public Color NoticeColor = Color.white;
+        public int NoticeSize = 11;
+        public bool NoticeTwoLines;
+
+        /// <summary>Whether there is room in it for a player's name as well as the number.</summary>
+        public bool NoticeNames = true;
     }
 
     /// <summary>
@@ -159,6 +186,42 @@ namespace CustomScoreboard.UI
 
         /// <summary>Whether this style draws a given part at all.</summary>
         public abstract bool Supports(ScorebugFeature feature);
+
+        /// <summary>
+        /// Whether to draw this style the other way round.
+        ///
+        /// FLIP LAYOUT moves the furniture - the clock, the league strip, the shots - to the
+        /// other end, and the side popups with it. It never touches the teams: blue stays left of
+        /// red (or above it), nothing inside a team's block is reordered and no text is mirrored,
+        /// so the bug still reads the way the ice does.
+        /// </summary>
+        public bool Flipped(ScoreboardConfig c)
+        {
+            return c != null && c.flipLayout && Supports(ScorebugFeature.Flip);
+        }
+
+        /// <summary>
+        /// The bug's outline as rectangles in container coordinates, for anything drawn round the
+        /// outside of it. The container's own box by default. A style whose box is bigger than
+        /// what it draws says so here: Pill's includes its drop shadow, and Touchline is two rows
+        /// of different lengths, which is why this is a list.
+        /// </summary>
+        public virtual void Silhouette(ScorebugMetrics m, ScoreboardConfig c, List<Rect> into)
+        {
+            if (m == null || into == null) return;
+            into.Add(new Rect(0f, 0f, m.Width, m.Height));
+        }
+
+        /// <summary>
+        /// The same outline as the corners of one convex shape, clockwise, for a style whose bug
+        /// is not made of rectangles. False for the rest, which <see cref="Silhouette"/> answers
+        /// for. The outline round the bug, the goal and win banners over it and meme mode's
+        /// ghosts of it are all cut to this.
+        /// </summary>
+        public virtual bool OutlineShape(ScorebugMetrics m, ScoreboardConfig c, List<Vector2> into)
+        {
+            return false;
+        }
 
         /// <summary>
         /// Where this style's popups leave it. The metrics arrive with every exit set to the
@@ -228,12 +291,29 @@ namespace CustomScoreboard.UI
 
             for (int i = 0; i < parts.ExtraPeriodToned.Count; i++)
                 Paint(parts.ExtraPeriodToned[i], c, periodFill, periodEdge);
+            for (int i = 0; i < parts.Trim.Count; i++)
+                parts.Trim[i].style.opacity = Mathf.Clamp01(c.scoreboardOpacity);
+        }
+
+        /// <summary>An empty layer over the whole bug for the pieces that go in <c>Trim</c>.</summary>
+        protected static VisualElement TrimLayer(ScorebugBuildContext ctx, ScorebugParts parts)
+        {
+            var layer = At(new VisualElement(), 0f, 0f, ctx.Metrics.Width, ctx.Metrics.Height);
+            layer.style.opacity = Mathf.Clamp01(ctx.Config.scoreboardOpacity);
+            layer.pickingMode = PickingMode.Ignore;
+            ctx.Container.Add(layer);
+            parts.Trim.Add(layer);
+            return layer;
         }
 
         /// <summary>Fill and border of one element at the configured opacity.</summary>
         protected static void Paint(VisualElement element, ScoreboardConfig c, Color fill, Color border)
         {
             if (element == null) return;
+
+            var poly = element as ScorebugPoly;
+            if (poly != null) { poly.Repaint(Faded(fill, c), Faded(border, c)); return; }
+
             element.style.backgroundColor = Faded(fill, c);
 
             Color faded = Faded(border, c);
@@ -360,7 +440,7 @@ namespace CustomScoreboard.UI
             m.TeamLogoScale = ceiling / RecommendedTeamLogoSize;
 
             // UNCLIPPED LOGOS, and nothing else - the same rule the classic bar follows, so one
-            // switch means one thing on all eight styles.
+            // switch means one thing on every style.
             //
             // Size used to lift a crest here too: anything past the row's height came out of the
             // row whether the switch was on or off. Taken with the crest being scaled back INTO
@@ -567,9 +647,64 @@ namespace CustomScoreboard.UI
         public virtual float RecommendedTimeWidth { get { return 120f; } }
         public virtual float RecommendedBorderWidth { get { return 2f; } }
 
+        // ---------------- which logos are drawn ----------------
+        //
+        // Two ways to have no logo, and they mean different things. The SHOW switches turn them
+        // off without touching which file each side has, so a preset applied later cannot bring
+        // them back and switching on again restores the same crests. An empty file name is a team,
+        // or a layout, that has no logo - which is what a plain preset carries.
+        //
+        // Either way the bug closes up: the crest's chip and the league strip are not drawn
+        // empty. A file that is NAMED but missing is a mistake to be noticed rather than a
+        // choice, so that still draws its placeholder.
+
+        /// <summary>Whether the league logo, and the strip it sits on, is drawn.</summary>
+        public static bool ShowsLeagueLogo(ScoreboardConfig c)
+        {
+            return c != null && c.showLeagueLogo && !string.IsNullOrWhiteSpace(c.leagueLogoFile);
+        }
+
+        /// <summary>Whether one team's crest is drawn on the bug.</summary>
+        public static bool ShowsTeamLogo(ScoreboardConfig c, bool blue)
+        {
+            if (c == null || !c.showTeamLogos) return false;
+            return !string.IsNullOrWhiteSpace(blue ? c.blueTeamLogoFile : c.redTeamLogoFile);
+        }
+
+        /// <summary>
+        /// Whether the rows keep a place for a crest: when either team draws one, because the two
+        /// abbreviations have to stay in line with each other.
+        /// </summary>
+        public static bool HasCrests(ScoreboardConfig c)
+        {
+            return ShowsTeamLogo(c, true) || ShowsTeamLogo(c, false);
+        }
+
+        /// <summary>LEAGUE LOGO SECTION WIDTH, or nothing when there is no logo for it to carry.</summary>
+        protected static float LeagueStripWidth(ScoreboardConfig c)
+        {
+            return ShowsLeagueLogo(c) ? Mathf.Max(0f, c.leagueLogoSectionWidth) : 0f;
+        }
+
+        /// <summary>
+        /// Everything about a config that decides which elements exist, as opposed to how they
+        /// look. When it changes, the scorebug has to be rebuilt; restyling cannot get there. Meme
+        /// mode's lettering is in it too: a font goes on each label as the label is made.
+        /// </summary>
+        public static string LayoutKey(ScoreboardConfig c)
+        {
+            if (c == null) return "";
+            return c.styleId
+                + (c.flipLayout ? "|flip" : "|")
+                + (ShowsLeagueLogo(c) ? "|L" : "|")
+                + (ShowsTeamLogo(c, true) ? "|B" : "|")
+                + (ShowsTeamLogo(c, false) ? "|R|" : "|")
+                + MemeText.Key(c);
+        }
+
         // ---------------- shared drawing helpers ----------------
         //
-        // Every style honours the same rules, so they live here once rather than eight times:
+        // Every style honours the same rules, so they live here once rather than once per style:
         // opacity applies to fills and leaves text solid (what UpdateOpacity does), borders come
         // from borderWidth and the team border colours, and logo elements are built the way
         // HotswapLogos expects to find them.
@@ -627,6 +762,164 @@ namespace CustomScoreboard.UI
             label.style.unityTextAlign = align;
             label.pickingMode = PickingMode.Ignore;
             return label;
+        }
+
+        /// <summary>
+        /// Takes off the margins and padding the game's own theme gives a label. Where labels are
+        /// stacked, or set in a row with no room to spare, those add up.
+        /// </summary>
+        public static Label Tighten(Label label)
+        {
+            label.style.marginTop = 0f;
+            label.style.marginBottom = 0f;
+            label.style.marginLeft = 0f;
+            label.style.marginRight = 0f;
+            label.style.paddingTop = 0f;
+            label.style.paddingBottom = 0f;
+            label.style.paddingLeft = 0f;
+            label.style.paddingRight = 0f;
+            return label;
+        }
+
+        // ---- for the styles that place everything themselves ----
+
+        /// <summary>Corners from a run of x, y pairs: clockwise, for a <see cref="ScorebugPoly"/>.</summary>
+        protected static List<Vector2> Corners(params float[] xy)
+        {
+            var corners = new List<Vector2>(xy.Length / 2);
+            for (int i = 0; i + 1 < xy.Length; i += 2) corners.Add(new Vector2(xy[i], xy[i + 1]));
+            return corners;
+        }
+
+        /// <summary>Puts an element at a place of its own instead of leaving it to the row.</summary>
+        protected static T At<T>(T element, float left, float top, float width, float height) where T : VisualElement
+        {
+            element.style.position = Position.Absolute;
+            element.style.left = left;
+            element.style.top = top;
+            element.style.width = width;
+            element.style.height = height;
+            return element;
+        }
+
+        /// <summary>
+        /// A block in a team's colour, cut to a shape: its gradient if it has one, and its border.
+        /// The counterpart of a <see cref="Box"/> with <see cref="Border"/> and
+        /// <see cref="MaybeGradient"/> called on it.
+        /// </summary>
+        internal static ScorebugPoly TeamShape(ScorebugBuildContext ctx, List<Vector2> corners, bool blue)
+        {
+            var c = ctx.Config;
+            var shape = new ScorebugPoly(corners, Faded(blue ? ctx.BlueTeamColor : ctx.RedTeamColor, c));
+            if (c.enableGradients)
+                shape.SetGradient(
+                    Faded(Hex(blue ? c.blueGradientLeftColorHex : c.redGradientLeftColorHex,
+                        blue ? new Color(0.15f, 0.35f, 0.75f) : new Color(0.85f, 0.15f, 0.15f)), c),
+                    Faded(Hex(blue ? c.blueGradientRightColorHex : c.redGradientRightColorHex,
+                        blue ? new Color(0.12f, 0.23f, 0.54f) : new Color(0.6f, 0.11f, 0.11f)), c));
+            shape.SetBorder(c.borderWidth, Faded(TeamEdge(c, blue), c));
+            return shape;
+        }
+
+        /// <summary>A team's border colour.</summary>
+        protected static Color TeamEdge(ScoreboardConfig c, bool blue)
+        {
+            return Hex(blue ? c.blueBorderColorHex : c.redBorderColorHex,
+                blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f));
+        }
+
+        /// <summary>
+        /// A block in the period's colours or the clock's, bordered, at a place of its own.
+        /// </summary>
+        protected static VisualElement ClockBox(ScorebugBuildContext ctx, bool period,
+            float left, float top, float width, float height)
+        {
+            var c = ctx.Config;
+            var box = Box(width, height, Faded(period
+                ? Hex(c.periodBoxColorHex, new Color(0.1f, 0.1f, 0.1f, 1f))
+                : Hex(c.timeBoxColorHex, new Color(0.3f, 0.3f, 0.3f, 1f)), c));
+            Border(box, c, period
+                ? Hex(c.periodBoxBorderColorHex, new Color(0.05f, 0.05f, 0.05f, 1f))
+                : Hex(c.timeBoxBorderColorHex, new Color(0.2f, 0.2f, 0.2f, 1f)));
+            return At(box, left, top, width, height);
+        }
+
+        /// <summary>The period and the clock, reported to the parts.</summary>
+        protected static Label PeriodText(ScorebugBuildContext ctx, ScorebugParts parts, int size)
+        {
+            parts.PeriodLabel = Tighten(Text("1ST", size, Hex(ctx.Config.periodTextColorHex, Color.white), ctx.Font));
+            return parts.PeriodLabel;
+        }
+
+        protected static Label ClockText(ScorebugBuildContext ctx, ScorebugParts parts, int size)
+        {
+            parts.TimeLabel = Tighten(Text("5:00", size, Hex(ctx.Config.timeTextColorHex, Color.white), ctx.Font));
+            return parts.TimeLabel;
+        }
+
+        /// <summary>A team's abbreviation, score and shot count, reported to the parts.</summary>
+        protected static Label AbbrText(ScorebugBuildContext ctx, ScorebugParts parts, bool blue, int size)
+        {
+            var c = ctx.Config;
+            var label = Tighten(Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), size,
+                blue ? ctx.BlueTextColor : ctx.RedTextColor, ctx.Font));
+            if (blue) parts.BlueNameLabel = label;
+            else parts.RedNameLabel = label;
+            return label;
+        }
+
+        protected static Label ScoreText(ScorebugBuildContext ctx, ScorebugParts parts, bool blue, int size)
+        {
+            var label = Tighten(Text("0", size, blue ? ctx.BlueTextColor : ctx.RedTextColor, ctx.Font));
+            if (blue) parts.BlueScoreLabel = label;
+            else parts.RedScoreLabel = label;
+            return label;
+        }
+
+        protected static Label ShotsText(ScorebugBuildContext ctx, ScorebugParts parts, bool blue, int size, Color color)
+        {
+            var label = Tighten(Text("0", size, color, ctx.Font));
+            if (blue) parts.BlueShotLabel = label;
+            else parts.RedShotLabel = label;
+            return label;
+        }
+
+        /// <summary>
+        /// Fades a crest back for the text that goes over it. The crest and not its chip:
+        /// UNCLIPPED LOGOS takes the crest out of the chip, and would leave the fade behind.
+        /// </summary>
+        protected static void Watermark(VisualElement logo)
+        {
+            if (logo != null) logo.style.opacity = 0.35f;
+        }
+
+        /// <summary>
+        /// "SHOTS 12" on one line, or "12 SHOTS" the other way round.
+        /// </summary>
+        protected static VisualElement ShotsLine(ScorebugBuildContext ctx, ScorebugParts parts, bool blue,
+            int size, Color color, bool countFirst = false)
+        {
+            var line = Box(-1f, -1f, Color.clear);
+            line.style.flexDirection = countFirst ? FlexDirection.RowReverse : FlexDirection.Row;
+            var caption = Tighten(Text("SHOTS", Mathf.Max(7, size - 3), color, ctx.Font));
+            caption.style.opacity = 0.75f;
+            var count = ShotsText(ctx, parts, blue, size, color);
+            if (countFirst) count.style.marginRight = 4f;
+            else count.style.marginLeft = 4f;
+            line.Add(caption);
+            line.Add(count);
+            return line;
+        }
+
+        /// <summary>
+        /// A label held to a row of a given height with nothing round it, for stacking rows whose
+        /// heights have to add up to the block's.
+        /// </summary>
+        protected static Label Row(Label label, float height)
+        {
+            label.style.height = height;
+            label.style.flexShrink = 0f;
+            return Tighten(label);
         }
 
         /// <summary>A plain block: no picking, relative, children centred unless told otherwise.</summary>
@@ -808,6 +1101,32 @@ namespace CustomScoreboard.UI
                 logo.style.backgroundColor = new Color(1f, 1f, 1f, 0.2f);
             }
             return logo;
+        }
+
+        /// <summary>
+        /// The chip a style's crest sits in, with the crest in it, reported to the parts. Empty
+        /// but still taking its room when only the other team has a crest, and not laid out at
+        /// all when neither does.
+        /// </summary>
+        protected static VisualElement CrestChip(ScorebugBuildContext ctx, ScorebugParts parts, bool blue)
+        {
+            var chip = Box(ctx.Metrics.LogoAreaWidth, ctx.Metrics.LogoAreaHeight, Color.clear);
+            chip.name = LogoChipName;
+            if (!HasCrests(ctx.Config)) chip.style.display = DisplayStyle.None;
+            AddTeamLogo(chip, ctx, parts, blue);
+            return chip;
+        }
+
+        /// <summary>Draws a team's crest into a block, if that team has one, and reports it.</summary>
+        protected static void AddTeamLogo(VisualElement into, ScorebugBuildContext ctx,
+            ScorebugParts parts, bool blue)
+        {
+            if (into == null || !ShowsTeamLogo(ctx.Config, blue)) return;
+
+            var logo = TeamLogo(blue ? ctx.BlueLogo : ctx.RedLogo, ctx.Metrics, ctx.Config, blue);
+            into.Add(logo);
+            if (blue) parts.BlueTeamLogo = logo;
+            else parts.RedTeamLogo = logo;
         }
 
         /// <summary>

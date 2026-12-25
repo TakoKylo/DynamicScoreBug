@@ -149,10 +149,16 @@ namespace CustomScoreboard.UI
                     cfg.blueTeamTextColorHex,
                     cfg.redTeamTextColorHex
                 );
-                return;
+            }
+            else if (wasOn)
+            {
+                Integration.ToasterReskinLoaderColorSync.ReleaseTeamColors();
             }
 
-            if (wasOn) Integration.ToasterReskinLoaderColorSync.ReleaseTeamColors();
+            // The text on the game's own screens that ToasterReskinLoader fills with those colours.
+            // It has no text colour of its own to push into, so the scorebug sets it - and takes it
+            // off again here once the sync is off. See Client.Entry.Patches.TeamText.
+            Scoreboard_ClientMod.RefreshTeamText();
         }
 
         /// <summary>
@@ -168,8 +174,10 @@ namespace CustomScoreboard.UI
                 // style change down RefreshScoreboardUI, and this is the backstop for any caller
                 // that forgets: without it the metrics would describe one style and the elements
                 // on screen another, and every popup would be placed against the wrong bug.
+                // FLIP LAYOUT and a logo that has come or gone change the tree just the same.
                 if (newConfig != null && scoreboardContainer != null
-                    && ScorebugStyleRegistry.Resolve(newConfig.styleId) != Style)
+                    && (ScorebugStyleRegistry.Resolve(newConfig.styleId) != Style
+                        || LayoutOutOfDate(newConfig)))
                 {
                     config = newConfig;
                     // Handed on, not left to be re-read: without it CreateCustomScoreboard loads
@@ -250,19 +258,28 @@ namespace CustomScoreboard.UI
                 // lifted out of its row into the container. A slider drag that crosses the line
                 // therefore cannot be hotswapped - rebuild instead, once, at the crossing. Inside
                 // either mode the drag stays a hotswap, which is every tick but one.
+                //
+                // The same goes for a logo that is there now and was not before, or the other way
+                // about: picking a file for a side that had none has no element to put it in.
                 if (scoreboardContainer != null && Metrics != null
                     && (Metrics.BlueLogoStandsProud != _blueStandsProud
-                        || Metrics.RedLogoStandsProud != _redStandsProud))
+                        || Metrics.RedLogoStandsProud != _redStandsProud
+                        || LayoutOutOfDate(configToUse)))
                 {
                     RefreshScoreboardUI(configToUse);
                     return;
                 }
 
                 // Reload logo textures
-
                 Texture2D leagueLogoTexture = LoadLogoImage(configToUse.leagueLogoFile);
                 Texture2D blueLogoTexture = LoadLogoImage(configToUse.blueTeamLogoFile);
                 Texture2D redLogoTexture = LoadLogoImage(configToUse.redTeamLogoFile);
+
+                // The banners draw their crest from these two, not from the bug's own elements,
+                // and only a rebuild used to refresh them: a logo changed from the panel left the
+                // old one behind the next goal.
+                blueTeamLogoTexture = blueLogoTexture;
+                redTeamLogoTexture = redLogoTexture;
 
                 // League logo: anchored to scoreboardContainer; recompute left from the
                 // league logo section's center so it stays aligned when widths change.
@@ -311,6 +328,22 @@ namespace CustomScoreboard.UI
 
 
         /// <summary>
+        /// The layout the elements on screen were built for - see ScorebugStyle.LayoutKey. Null
+        /// when nothing is built.
+        /// </summary>
+        private string _builtLayout;
+
+        /// <summary>
+        /// Whether a config describes a different set of elements from the ones on screen, which
+        /// is the one thing restyling cannot fix. Never true with nothing built, so a scorebug
+        /// that is switched off is not rebuilt on every change.
+        /// </summary>
+        private bool LayoutOutOfDate(ScoreboardConfig c)
+        {
+            return _builtLayout != null && c != null && _builtLayout != ScorebugStyle.LayoutKey(c);
+        }
+
+        /// <summary>
         /// Sizes and places the league logo: centred on the league logo strip, then nudged by the
         /// configured X/Y offsets so a preset can shift it without giving up the anchoring. The
         /// one place this maths lives.
@@ -334,8 +367,10 @@ namespace CustomScoreboard.UI
 
             leagueLogo.style.width = size;
             leagueLogo.style.height = tall;
-            leagueLogo.style.left = Metrics.LeagueCenterX - (size / 2f) + c.leagueLogoOffsetX;
-            leagueLogo.style.top = (Metrics.Height - tall) / 2f + c.leagueLogoOffsetY;
+            float centerY = float.IsNaN(Metrics.LeagueCenterY) ? Metrics.Height / 2f : Metrics.LeagueCenterY;
+            leagueLogo.style.left = Metrics.LeagueCenterX - (size / 2f)
+                + c.leagueLogoOffsetX * Metrics.LeagueNudgeSign;
+            leagueLogo.style.top = centerY - (tall / 2f) + c.leagueLogoOffsetY;
         }
 
         /// <summary>
@@ -370,7 +405,7 @@ namespace CustomScoreboard.UI
             // repositions, so without this an upgraded config stayed at the placeholder for the
             // whole session unless the player happened to open the config panel. The reposition
             // path applies again a line later; both calls are idempotent.
-            ScorebugAnchorLayout.Apply(scoreboardContainer, configToUse, Metrics);
+            PlaceScoreboard(configToUse);
             RefreshStatPopupWells(configToUse);
         }
 
@@ -391,7 +426,7 @@ namespace CustomScoreboard.UI
                 // Screen anchor, X/Y offset, scale and the origin it scales about. Changing the
                 // anchor stays on this cheap path - the element tree does not change, only where
                 // it hangs from.
-                ScorebugAnchorLayout.Apply(scoreboardContainer, configToUse, Metrics);
+                PlaceScoreboard(configToUse);
 
                 // Moving the scorebug low on the screen sends its popups out of the top instead
                 // of the bottom, and the stat popups' wells are built once with the bug rather
@@ -431,6 +466,7 @@ namespace CustomScoreboard.UI
                 // to the middle width it gets over the game, which is the point of redoing this here
                 // rather than leaving it to the next rebuild.
                 ScorebugTextOutline.ApplyToTree(scoreboardContainer, configToUse);
+                PlaceStrips(); // whose fills fade with the rest
 
                 DebugLog("[CustomScoreboard] Updated opacity");
             }

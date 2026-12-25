@@ -214,9 +214,9 @@ namespace CustomScoreboard
         public string presetName = "BLU";
         public string packName = ""; // Workshop pack name, empty for built-in presets
         public string teamName = "BLU";
-        public string teamColorHex = "#FFFFFF";
-        public string teamTextColorHex = "#00205b";
-        public string borderColorHex = "#00205b";
+        public string teamColorHex = "#00205b";
+        public string teamTextColorHex = "#FFFFFF";
+        public string borderColorHex = "#FFFFFF";
         public string gradientLeftColorHex = "#FFFFFF";
         public string gradientRightColorHex = "#000000";
         public string logoFile = "leaguelogo.png";
@@ -246,6 +246,9 @@ namespace CustomScoreboard
         // centre, which is what it was built for.
         public string styleId = "classic";
         public string scorebugAnchor = "TopCenter";
+        // FLIP LAYOUT is part of what a layout is, so it travels with the style. Missing from a
+        // pack written before format 9, which means not flipped.
+        public bool flipLayout = false;
 
         // Scoreboard positioning. X and Y are WHERE the scorebug sits, as a percentage of the
         // screen - 0 against one edge, 50 centred, 100 against the other - not an offset from
@@ -345,8 +348,10 @@ namespace CustomScoreboard
         /// neither, and loads as the classic bar at the top centre, which is what it was made for.
         /// 5 = a size preset's X and Y are a percentage of the screen rather than panel units.
         /// 6 = they are the position itself rather than an offset from the anchor.
+        /// 9 = size presets carry FLIP LAYOUT, an empty logo file means no logo, and the shipped
+        /// presets changed - see ScoreboardUIManager.UpgradeShippedPresets.
         /// </summary>
-        public const int CurrentFormatVersion = 8;
+        public const int CurrentFormatVersion = 9;
 
         public int formatVersion = CurrentFormatVersion;
         public List<TeamPreset> teamPresets = new List<TeamPreset>();
@@ -409,6 +414,11 @@ namespace CustomScoreboard
         // whichever one is chosen.
         public string styleId = "classic";
         public string scorebugAnchor = "TopCenter";
+        // Draws the layout the other way round: the clock, the league strip and the shots change
+        // ends, and popups that leave by the side change sides with them. The teams, the score
+        // and every piece of text stay as they are, so blue is still on the left - see
+        // ScorebugStyle.Flipped. Nothing on a style that is the same both ways.
+        public bool flipLayout = false;
         // Forces popups out of the top of the scorebug instead of the bottom. Bottom anchors do
         // this anyway (sliding down would take the popup off the screen); this is the override for
         // anyone who wants it at the other anchors too.
@@ -422,6 +432,27 @@ namespace CustomScoreboard
         // are one card for both teams, going the way they always have.
         public bool popupsExitSide = false;
 
+        // ---- the Ruleset mod ----
+        //
+        // oomtm450's Ruleset calls offsides, icings and penalties on the servers that run it.
+        // These say what the scorebug shows of that; without the mod on the server none of them
+        // does anything. See CustomBroadcastScoreboard.Notices.
+
+        /// <summary>Show the calls in the strip under the scorebug.</summary>
+        public bool showRulesetCalls = true;
+
+        /// <summary>And the ones the referee has only an arm up for, until they are settled.</summary>
+        public bool showDelayedCalls = true;
+
+        /// <summary>Show who is serving a penalty and for how much longer.</summary>
+        public bool showPenaltyClocks = true;
+
+        /// <summary>
+        /// Hide Ruleset's own list of the same penalties at the bottom of the screen. Off: it is
+        /// another mod's, so it only goes when asked for.
+        /// </summary>
+        public bool hideRulesetPenaltyLabels = false;
+
         // ---- meme mode ----
         //
         // The scorebug stops sitting where scoreboardX/Y put it and drifts around the screen like
@@ -432,7 +463,64 @@ namespace CustomScoreboard
         // The stored position is NOT overwritten while this runs - the driver holds its own X and
         // Y and positions the bug directly, so switching meme mode off puts it back on the pixel
         // it was parked on. See MemeMode.
+        //
+        // enableMemeMode is the switch for everything in this block. The bounce was once all there
+        // was, so it is on underneath it by default; every other effect starts off.
         public bool enableMemeMode = false;
+
+        /// <summary>
+        /// The travelling itself. Off leaves the bug parked with whichever effects below are on,
+        /// for LSD MODE on a scorebug that stays put.
+        /// </summary>
+        public bool memeBounce = true;
+
+        /// <summary>How it travels: "dvd" or "ball" - see MemeMode.</summary>
+        public string memeMovement = UI.MemeMode.MoveDvd;
+
+        /// <summary>A little faster after every bounce, back to normal at a corner.</summary>
+        public bool memeSpeedsUp = false;
+
+        /// <summary>Turn the bug's colours round the colour wheel, for ever.</summary>
+        public bool memeLsd = false;
+
+        /// <summary>
+        /// How quickly, in turns of the wheel a second. The panel stops at 1: the whole bug
+        /// cycling faster than that is a flashing light.
+        /// </summary>
+        public float memeLsdSpeed = 0.25f;
+
+        /// <summary>One of the still colour effects, by the value MemeLook knows it by.</summary>
+        public string memeLook = UI.MemeLook.Off;
+
+        /// <summary>A rainbow of ghosts behind the bug while it moves.</summary>
+        public bool memeTrail = false;
+
+        /// <summary>Squash against each wall and spring back.</summary>
+        public bool memeJelly = false;
+
+        /// <summary>A full turn on every bounce.</summary>
+        public bool memeBarrelRoll = false;
+
+        /// <summary>Sway and breathe.</summary>
+        public bool memeWobble = false;
+
+        /// <summary>A roll and a shake on every goal.</summary>
+        public bool memeGoalParty = false;
+
+        public bool memeUpsideDown = false;
+        public bool memeMirror = false;
+
+        /// <summary>
+        /// A font to draw the whole scorebug in instead of scorebugFontName, or "ransom" for a
+        /// different one on every label. Empty is off.
+        /// </summary>
+        public string memeFont = UI.MemeText.Off;
+
+        /// <summary>The two scores in Roman numerals.</summary>
+        public bool memeRomanNumerals = false;
+
+        /// <summary>Something else in place of GOAL! on the goal banner.</summary>
+        public bool memeSillyWords = false;
 
         /// <summary>
         /// How fast the bug travels, in panel units a second. Converted per axis into a share of
@@ -511,11 +599,11 @@ namespace CustomScoreboard
         public string selectedSizePreset = "Classic PPHL"; // the layout preset the config matches, by name
 
         // Team colors
-        public string blueTeamColorHex = "#FFFFFF";
+        public string blueTeamColorHex = "#00205b";
         public string redTeamColorHex = "#ce1126";
 
         // Team text colors (for names, scores, shots on scoreboard and goal animation)
-        public string blueTeamTextColorHex = "#00205b";
+        public string blueTeamTextColorHex = "#FFFFFF";
         public string redTeamTextColorHex = "#FFFFFF";
 
         // A thin outline around every piece of scorebug text, in the opposite tone to the text
@@ -557,7 +645,13 @@ namespace CustomScoreboard
         // UI.ScorebugFont. The config panel is not affected: it stays in the game's font.
         public string scorebugFontName = "";
 
-        // Logo settings
+        // Logo settings. An empty file name is a side with no logo, which is what the plain
+        // presets carry; the two switches turn logos off without forgetting the files, so they
+        // hold through whatever preset is applied next. Both close the space up rather than
+        // leaving a hole - see ScorebugStyle.ShowsLeagueLogo. The crest behind the goal and win
+        // banners has its own switch, showAnimationLogo.
+        public bool showTeamLogos = true;
+        public bool showLeagueLogo = true;
         public string leagueLogoFile = "PPHL.png";
         public string blueTeamLogoFile = "leaguelogo.png";
         public string redTeamLogoFile = "leaguelogo.png";
@@ -594,7 +688,7 @@ namespace CustomScoreboard
 
         // Border settings
         public float borderWidth = 2f;
-        public string blueBorderColorHex = "#00205b";
+        public string blueBorderColorHex = "#FFFFFF";
         public string redBorderColorHex = "#FFFFFF";
 
         // Gradient fade colors (left and right edges)
@@ -1029,6 +1123,7 @@ namespace CustomScoreboard
         {
             if (!string.IsNullOrEmpty(preset.styleId)) styleId = preset.styleId;
             if (!string.IsNullOrEmpty(preset.scorebugAnchor)) scorebugAnchor = preset.scorebugAnchor;
+            flipLayout = preset.flipLayout;
             // The shape of the numbers travels with the numbers: a pack older than format 6 holds
             // an offset from its anchor, and adopting it has to leave the config saying so, or
             // the offset would be read as a position and the scorebug would land somewhere nobody
@@ -1069,6 +1164,7 @@ namespace CustomScoreboard
                 presetName = "Current Settings",
                 styleId = styleId,
                 scorebugAnchor = scorebugAnchor,
+                flipLayout = flipLayout,
                 scorebugPositionUnits = scorebugPositionUnits,
                 scoreboardX = scoreboardX,
                 scoreboardY = scoreboardY,

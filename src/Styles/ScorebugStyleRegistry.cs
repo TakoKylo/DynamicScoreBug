@@ -21,11 +21,19 @@ namespace CustomScoreboard.UI
             Classic,
             new CenterClockScorebugStyle(),
             new StackedScorebugStyle(),
+            new VerticalScorebugStyle(),
             new CompactScorebugStyle(),
             new PillScorebugStyle(),
             new MinimalScorebugStyle(),
             new TouchlineScorebugStyle(),
-            new HoopsScorebugStyle()
+            new HoopsScorebugStyle(),
+            new ShieldScorebugStyle(),
+            new GridironScorebugStyle(),
+            new BallparkScorebugStyle(),
+            new GlassScorebugStyle(),
+            new PrimetimeScorebugStyle(),
+            new NetworkScorebugStyle(),
+            new FadeScorebugStyle()
         };
 
         private static Dictionary<string, ScorebugStyle> _byId;

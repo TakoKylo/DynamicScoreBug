@@ -99,6 +99,23 @@ public sealed partial class Scoreboard_ClientMod
         return true; // Allow other messages through
     }
 
+    /// <summary>
+    /// The Ruleset mod's calls, as they arrive. Only from the server: a player can type anything.
+    /// </summary>
+    public static void Chat_Arriving_Prefix(ChatMessage chatMessage)
+    {
+        try
+        {
+            var scoreboard = _staticScoreboard;
+            if (scoreboard == null || chatMessage == null || !chatMessage.IsSystem) return;
+            scoreboard.OnSystemMessage(chatMessage.Content.ToString());
+        }
+        catch (Exception e)
+        {
+            Debug.LogError("[Scoreboard] Error reading a system message: " + e);
+        }
+    }
+
     public static void HandleChatMessage(ChatMessage chatMessage)
     {
         try

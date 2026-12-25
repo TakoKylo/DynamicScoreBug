@@ -40,6 +40,7 @@ namespace CustomScoreboard.UI
                 case ScorebugFeature.TeamLogos:
                 case ScorebugFeature.Gradients:
                 case ScorebugFeature.Shots:
+                case ScorebugFeature.Flip:
                     return true;
                 default:
                     return false;
@@ -82,23 +83,26 @@ namespace CustomScoreboard.UI
         public override ScorebugMetrics Metrics(ScoreboardConfig config)
         {
             var c = config ?? new ScoreboardConfig();
-            float league = Mathf.Max(0f, c.leagueLogoSectionWidth);
+            float league = LeagueStripWidth(c);
             float period = Mathf.Max(0f, c.periodBoxWidth);
             float time = Mathf.Max(0f, c.timeBoxWidth);
 
             var m = new ScorebugMetrics();
-            m.BlueLeft = 0f;
+            // Flipped the way the classic bar is: clock and period lead, the teams follow in the
+            // order they always have.
+            bool flipped = Flipped(c);
+            m.BlueLeft = flipped ? time + period : 0f;
             m.BlueWidth = TeamWidth;
             m.LeagueLeft = m.BlueRight;
             m.LeagueWidth = league;
             m.RedLeft = m.LeagueLeft + league;
             m.RedWidth = TeamWidth;
-            m.PeriodLeft = m.RedRight;
+            m.PeriodLeft = flipped ? time : m.RedRight;
             m.PeriodWidth = period;
-            m.TimeLeft = m.PeriodRight;
+            m.TimeLeft = flipped ? 0f : m.PeriodRight;
             m.TimeWidth = time;
 
-            m.Width = m.TimeLeft + time;
+            m.Width = flipped ? m.RedRight : m.TimeLeft + time;
             m.ContentHeight = RowHeight;
             // No spare pixel here. Classic carries one, and with alignItems=Center that leaves
             // half a pixel of empty container above and below its row - invisible on a bar whose
@@ -122,6 +126,14 @@ namespace CustomScoreboard.UI
 
         public override void Build(ScorebugBuildContext ctx, ScorebugParts parts)
         {
+            bool flipped = Flipped(ctx.Config);
+            if (flipped) { AddTimeBox(ctx, parts); AddPeriodBox(ctx, parts); }
+            AddTeams(ctx, parts);
+            if (!flipped) { AddPeriodBox(ctx, parts); AddTimeBox(ctx, parts); }
+        }
+
+        private static void AddTeams(ScorebugBuildContext ctx, ScorebugParts parts)
+        {
             var c = ctx.Config;
             var m = ctx.Metrics;
 
@@ -141,6 +153,12 @@ namespace CustomScoreboard.UI
 
             parts.RedSection = TeamBox(ctx, parts, false);
             ctx.Container.Add(parts.RedSection);
+        }
+
+        private static void AddPeriodBox(ScorebugBuildContext ctx, ScorebugParts parts)
+        {
+            var c = ctx.Config;
+            var m = ctx.Metrics;
 
             var periodBox = Box(m.PeriodWidth, RowHeight,
                 Faded(Hex(c.periodBoxColorHex, new Color(0.1f, 0.1f, 0.1f, 1f)), c));
@@ -151,6 +169,13 @@ namespace CustomScoreboard.UI
             periodBox.Add(period);
             ctx.Container.Add(periodBox);
             parts.PeriodBox = periodBox;
+            parts.PeriodLabel = period;
+        }
+
+        private static void AddTimeBox(ScorebugBuildContext ctx, ScorebugParts parts)
+        {
+            var c = ctx.Config;
+            var m = ctx.Metrics;
 
             var timeBox = Box(m.TimeWidth, RowHeight,
                 Faded(Hex(c.timeBoxColorHex, new Color(0.3f, 0.3f, 0.3f, 1f)), c));
@@ -159,8 +184,6 @@ namespace CustomScoreboard.UI
             timeBox.Add(time);
             ctx.Container.Add(timeBox);
             parts.TimeBox = timeBox;
-
-            parts.PeriodLabel = period;
             parts.TimeLabel = time;
         }
 
@@ -184,10 +207,7 @@ namespace CustomScoreboard.UI
                 blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f)));
             MaybeGradient(box, TeamWidth, c, blue);
 
-            var logoChip = Box(ctx.Metrics.LogoAreaWidth, ctx.Metrics.LogoAreaHeight, Color.clear);
-            logoChip.name = LogoChipName;
-            var logo = TeamLogo(blue ? ctx.BlueLogo : ctx.RedLogo, ctx.Metrics, c, blue);
-            logoChip.Add(logo);
+            var logoChip = CrestChip(ctx, parts, blue);
 
             var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 15, text, ctx.Font);
             abbr.style.flexGrow = 1f;
@@ -209,14 +229,14 @@ namespace CustomScoreboard.UI
 
             if (blue)
             {
-                parts.BlueTeamLogo = logo;
+
                 parts.BlueNameLabel = abbr;
                 parts.BlueScoreLabel = score;
                 parts.BlueShotLabel = shotLabel;
             }
             else
             {
-                parts.RedTeamLogo = logo;
+
                 parts.RedNameLabel = abbr;
                 parts.RedScoreLabel = score;
                 parts.RedShotLabel = shotLabel;

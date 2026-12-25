@@ -53,6 +53,7 @@ namespace CustomScoreboard.UI
                 case ScorebugFeature.Gradients:
                 case ScorebugFeature.Shots:
                 case ScorebugFeature.SidePopups:
+                case ScorebugFeature.Flip:
                     return true;
                 default:
                     return false; // abbreviations rather than full team names
@@ -73,13 +74,14 @@ namespace CustomScoreboard.UI
         {
             if (m == null || c == null || !c.popupsExitSide) return;
 
-            // Out past the clock, unless the bug has been dragged over to the right of the screen,
-            // where past the clock is off the screen. Then they go out the other way instead -
-            // past the team rows, which is the only side left, and better than a popup that
-            // slides out of view.
-            ScorebugPopupExit side = ScorebugAnchorLayout.HasRoomRight(c)
-                ? ScorebugPopupExit.Right
-                : ScorebugPopupExit.Left;
+            // Out past the clock - the right as drawn, the left when the layout is flipped -
+            // unless the bug sits where past the clock is off the screen. Then they go out the
+            // other way instead, past the team rows, which is the only side left and better than
+            // a popup that slides out of view.
+            bool right = Flipped(c)
+                ? !ScorebugAnchorLayout.HasRoomLeft(c)
+                : ScorebugAnchorLayout.HasRoomRight(c);
+            ScorebugPopupExit side = right ? ScorebugPopupExit.Right : ScorebugPopupExit.Left;
 
             // The stat popups only. The cards keep dropping out of the bottom, the same as they do
             // on Hoops: a stat popup is a strip the height of one row and sits beside the bar as
@@ -112,9 +114,9 @@ namespace CustomScoreboard.UI
                     + "beside each team row. This bug is two rows tall, so a strip sliding down "
                     + "from it reaches a long way into the rink, where beside the clock it sits "
                     + "in the span the rows already take. The cards still drop out of the bottom "
-                    + "either way - a card is far too wide to hang off the side. Dragged over to "
-                    + "the right of the screen, where past the clock would be off it, they come "
-                    + "out the other side instead";
+                    + "either way - a card is far too wide to hang off the side. FLIP LAYOUT "
+                    + "swaps the side along with the clock, and wherever past the clock would be "
+                    + "off the screen they come out the other side instead";
             }
         }
 
@@ -162,27 +164,33 @@ namespace CustomScoreboard.UI
         public override ScorebugMetrics Metrics(ScoreboardConfig config)
         {
             var c = config ?? new ScoreboardConfig();
-            float league = Mathf.Max(0f, c.leagueLogoSectionWidth);
+            float league = LeagueStripWidth(c);
             float time = Mathf.Max(0f, c.timeBoxWidth);
+            // Flipped: clock, rows, strip. The rows themselves are the same either way.
+            bool flipped = Flipped(c);
+            float rows = flipped ? time : league;
+            float clock = flipped ? 0f : league + TeamWidth;
 
             var m = new ScorebugMetrics();
             m.ContentHeight = RowHeight * 2f;
             m.Height = m.ContentHeight;
             m.Width = league + TeamWidth + time;
 
-            m.LeagueLeft = 0f;
+            m.LeagueLeft = flipped ? time + TeamWidth : 0f;
             m.LeagueWidth = league;
+            // The roundel hangs off the strip's outer edge, which is now the other one.
+            m.LeagueNudgeSign = flipped ? -1f : 1f;
             // Both teams share one horizontal span; they are stacked, not side by side. Anything
             // that needs them apart horizontally (the stat popups below, the lineup popup's
             // columns) is given its own geometry rather than reading these.
-            m.BlueLeft = league;
+            m.BlueLeft = rows;
             m.BlueWidth = TeamWidth;
-            m.RedLeft = league;
+            m.RedLeft = rows;
             m.RedWidth = TeamWidth;
             // The period sits above the clock in one block, so both report that block.
-            m.PeriodLeft = league + TeamWidth;
+            m.PeriodLeft = clock;
             m.PeriodWidth = time;
-            m.TimeLeft = league + TeamWidth;
+            m.TimeLeft = clock;
             m.TimeWidth = time;
 
             m.PopupSlideTo = m.ContentHeight;
@@ -211,7 +219,28 @@ namespace CustomScoreboard.UI
             var c = ctx.Config;
             var m = ctx.Metrics;
 
-            // League strip, full height down the left.
+            // Three blocks across, added in the order they are drawn. Swapped by adding them the
+            // other way round rather than by reversing the container, because ConfigureContainer
+            // is not told the config.
+            if (Flipped(c))
+            {
+                BuildClock(ctx, parts);
+                BuildRows(ctx, parts);
+                BuildStrip(ctx, parts);
+            }
+            else
+            {
+                BuildStrip(ctx, parts);
+                BuildRows(ctx, parts);
+                BuildClock(ctx, parts);
+            }
+        }
+
+        /// <summary>The league strip, full height down one side.</summary>
+        private static void BuildStrip(ScorebugBuildContext ctx, ScorebugParts parts)
+        {
+            var c = ctx.Config;
+            var m = ctx.Metrics;
             if (m.LeagueWidth > 0f)
             {
                 var strip = Box(m.LeagueWidth, m.ContentHeight,
@@ -222,8 +251,11 @@ namespace CustomScoreboard.UI
                 ctx.Container.Add(strip);
                 parts.LeagueLogoSection = strip;
             }
+        }
 
-            // The two team rows.
+        /// <summary>The two team rows.</summary>
+        private static void BuildRows(ScorebugBuildContext ctx, ScorebugParts parts)
+        {
             var rows = new VisualElement();
             rows.style.flexDirection = FlexDirection.Column;
             rows.style.width = TeamWidth;
@@ -235,8 +267,14 @@ namespace CustomScoreboard.UI
             parts.RedSection = TeamRow(ctx, parts, false);
             rows.Add(parts.BlueSection);
             rows.Add(parts.RedSection);
+        }
 
-            // Period over clock on the right: two blocks, each with its own fill and its own
+        private static void BuildClock(ScorebugBuildContext ctx, ScorebugParts parts)
+        {
+            var c = ctx.Config;
+            var m = ctx.Metrics;
+
+            // Period over clock: two blocks, each with its own fill and its own
             // border, the way every other style draws them. It was one block with a hairline
             // ruled across it, which kept the two numbers apart but left PERIOD BOX COLOUR
             // painting both of them and TIME BOX COLOUR doing nothing at all on this style - the
@@ -289,16 +327,15 @@ namespace CustomScoreboard.UI
                 blue ? new Color(0.12f, 0.23f, 0.54f, 1f) : new Color(0.60f, 0.11f, 0.11f, 1f)));
             MaybeGradient(row, TeamWidth, c, blue);
 
-            var logoChip = Box(ctx.Metrics.LogoAreaWidth, ctx.Metrics.LogoAreaHeight, Color.clear);
-            logoChip.name = LogoChipName;
+            var logoChip = CrestChip(ctx, parts, blue);
             logoChip.style.marginLeft = 4;
-            var logo = TeamLogo(blue ? ctx.BlueLogo : ctx.RedLogo, ctx.Metrics, c, blue);
-            logoChip.Add(logo);
             row.Add(logoChip);
 
             var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 16, text, ctx.Font, TextAnchor.MiddleLeft);
             abbr.style.flexGrow = 1f;
-            abbr.style.marginLeft = 6;
+            // With no crest in front of it the abbreviation starts the row, so it takes the same
+            // 8 pixels of air the score has at the other end.
+            abbr.style.marginLeft = HasCrests(c) ? 6 : 8;
             row.Add(abbr);
 
             Label shotLabel;
@@ -311,14 +348,14 @@ namespace CustomScoreboard.UI
 
             if (blue)
             {
-                parts.BlueTeamLogo = logo;
+
                 parts.BlueNameLabel = abbr;
                 parts.BlueScoreLabel = score;
                 parts.BlueShotLabel = shotLabel;
             }
             else
             {
-                parts.RedTeamLogo = logo;
+
                 parts.RedNameLabel = abbr;
                 parts.RedScoreLabel = score;
                 parts.RedShotLabel = shotLabel;
