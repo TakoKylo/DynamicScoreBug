@@ -386,6 +386,7 @@ namespace CustomScoreboard
         public bool enableCustomScoreboard = true;
         public bool enableAnimations = true; // Controls all popups and animations (goal, win, stat popups, etc)
         public bool enablePopups = true; // Controls all popup overlays (goal, game summary, etc)
+        public bool hundredthsInFinalMinute = true; // Clock reads ss.hh instead of mm:ss in its last minute
         // ToasterReskinLoader sync. ONE switch - syncTeamColorsToTRL - covering team colours, team
         // names AND minimap number colours, because they are one decision: either the scorebug owns
         // what ToasterReskinLoader draws, or it leaves it alone. Splitting them only ever produced

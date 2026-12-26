@@ -6,6 +6,7 @@
     "enableCustomScoreboard": true,
     "enableAnimations": true,
     "enablePopups": true,
+    "hundredthsInFinalMinute": true,
     "scorebugPositionUnits": "screen",
     "scoreboardX": 50.0,
     "scoreboardY": 0.0,

@@ -277,7 +277,7 @@ namespace CustomScoreboard.UI
             // game state, which is at least once a second for a whole match.
             PollShootoutMod();
             
-            SetTime(gameState.Tick);
+            SetClock(gameState);
 
             // The game only publishes whole GameStates, so phase changes are detected here.
             if (gameState.Phase != currentPhase)

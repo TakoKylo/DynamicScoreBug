@@ -29,11 +29,12 @@ namespace CustomScoreboard.UI
                 _scoreboardReference.DisableCustomScoreboard();
             }));
 
-            // These three are read off the scorebug's OWN copy of the config, at the moment an
-            // animation fires, a popup is shown or a log line is written. The panel's copy is a
-            // separate object loaded from disk, so writing the file and stopping there left all
-            // three switches doing nothing until something else happened to rebuild the scorebug -
-            // the light apply is what hands it the config the panel is editing.
+            // These are read off the scorebug's OWN copy of the config, at the moment an
+            // animation fires, a popup is shown, the clock is drawn or a log line is written. The
+            // panel's copy is a separate object loaded from disk, so writing the file and stopping
+            // there left all of these switches doing nothing until something else happened to
+            // rebuild the scorebug - the light apply is what hands it the config the panel is
+            // editing.
             scoreboard.Add(MakeToggleRow("ENABLE ANIMATIONS",
                 "Goal, win, overtime and shootout animations on the scorebug", _config.enableAnimations, value =>
             {
@@ -45,6 +46,14 @@ namespace CustomScoreboard.UI
                 "Shot speed, save %, lineup and summary popups under the scorebug", _config.enablePopups, value =>
             {
                 _config.enablePopups = value;
+                SaveAndApplyLight();
+            }));
+
+            scoreboard.Add(MakeToggleRow("HUNDREDTHS IN FINAL MINUTE",
+                "Switch the clock from minutes and seconds to seconds and hundredths when a period or the warm-up has under a minute left. Face-off, replay and intermission countdowns, and shootouts, stay in minutes and seconds",
+                _config.hundredthsInFinalMinute, value =>
+            {
+                _config.hundredthsInFinalMinute = value;
                 SaveAndApplyLight();
             }));
 

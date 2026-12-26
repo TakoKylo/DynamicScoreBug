@@ -263,6 +263,8 @@ namespace CustomScoreboard.UI
             TickMemeMode();
             // And the referee's strip, which costs one poll a quarter of a second.
             TickNotices();
+            // And the hundredths on the clock, in its last minute.
+            TickClock();
 
             if (gameSummaryWell == null) return;
 

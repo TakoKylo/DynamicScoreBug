@@ -115,6 +115,7 @@ namespace CustomScoreboard.UI
                 // forget the phase here; otherwise the next server's first state looks unchanged.
                 currentPhase = GamePhase.None;
                 previousPhase = GamePhase.None;
+                StopClock();
                 // And forget the score, so the next server's first state is read as a baseline.
                 // Carried over, a 3-0 here against a 4-2 there is two goals the scorebug never
                 // saw scored and animates on arrival.

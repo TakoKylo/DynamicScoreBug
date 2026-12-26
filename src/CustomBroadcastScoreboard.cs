@@ -881,6 +881,7 @@ namespace CustomScoreboard.UI
                 // Nothing drew it, so nothing is showing it - the same bookkeeping SetBlueShots
                 // does, so the next call pushes rather than taking this value for drawn.
                 _timeLabelDrawn = null;
+                _hundredthsDrawn = -1;
                 return;
             }
 
@@ -895,6 +896,7 @@ namespace CustomScoreboard.UI
             if (time == _timeDrawn && ReferenceEquals(timeLabel, _timeLabelDrawn)) return;
             _timeDrawn = time;
             _timeLabelDrawn = timeLabel;
+            _hundredthsDrawn = -1;
 
             timeLabel.text = FormatClock(time);
         }
