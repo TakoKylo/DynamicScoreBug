@@ -157,7 +157,7 @@ namespace CustomScoreboard.UI
 
             var logoChip = CrestChip(ctx, parts, blue);
 
-            var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 15, text, ctx.Font);
+            var abbr = Fit(Text(Abbreviation(c, blue), 15, text, ctx.Font), 90f);
             abbr.style.marginLeft = 4;
             // With no crest the abbreviation is what sits in the chip's rounded outer end, and
             // the same 4 pixels that spaced it off a crest would put it into the corner.

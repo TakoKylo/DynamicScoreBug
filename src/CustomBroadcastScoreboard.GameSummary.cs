@@ -328,6 +328,9 @@ namespace CustomScoreboard.UI
             return headerRow;
         }
 
+        /// <summary>The smallest a long team name gets beside the score before it is trimmed.</summary>
+        private const float SmallestName = 8f;
+
         private VisualElement BuildFinalScoreRow(UnityEngine.Font uiFont, SummarySizes sizes)
         {
             VisualElement scoreRow = new VisualElement();
@@ -353,9 +356,10 @@ namespace CustomScoreboard.UI
             blueName.style.unityTextAlign = TextAnchor.MiddleRight;
             blueName.style.flexGrow = 1;
             blueName.style.flexShrink = 1;
-            // Trimmed rather than wrapped. A long team name used to push the scores apart until
-            // one of them was outside the panel, which has no room to spare on a narrow bug.
-            blueName.style.whiteSpace = WhiteSpace.NoWrap;
+            blueName.style.flexBasis = 0f; // half the room each, whatever the text: see Fit
+            // Smaller, then trimmed, rather than wrapped. A long team name used to push the scores
+            // apart until one of them was outside the panel, which has no room to spare on a narrow bug.
+            ScorebugStyle.Fit(blueName, 0f, SmallestName);
             blueName.style.overflow = Overflow.Hidden;
             blueName.style.textOverflow = TextOverflow.Ellipsis;
             blueName.style.opacity = redWon ? 0.55f : 1f;
@@ -401,7 +405,8 @@ namespace CustomScoreboard.UI
             redName.style.unityTextAlign = TextAnchor.MiddleLeft;
             redName.style.flexGrow = 1;
             redName.style.flexShrink = 1;
-            redName.style.whiteSpace = WhiteSpace.NoWrap;
+            redName.style.flexBasis = 0f;
+            ScorebugStyle.Fit(redName, 0f, SmallestName);
             redName.style.overflow = Overflow.Hidden;
             redName.style.textOverflow = TextOverflow.Ellipsis;
             redName.style.opacity = blueWon ? 0.55f : 1f;

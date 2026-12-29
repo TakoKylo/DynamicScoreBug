@@ -48,31 +48,68 @@ namespace CustomScoreboard.UI
                 format, StyleHas(feature));
         }
 
+        /// <summary>
+        /// A team's name and what the scorebug writes for it. The empty abbreviation field says
+        /// what the style makes of the name, so it is changed along with the name.
+        ///
+        /// The name row does not call SyncTeamNames. SaveAndRebuildScoreboard runs
+        /// CreateCustomScoreboard, which pushes names to TRL from INSIDE the syncTeamColorsToTRL
+        /// gate. Calling it straight from the row was both redundant and a bypass: editing a team
+        /// name overwrote ToasterReskinLoader's names even with that toggle switched off, which is
+        /// the one thing the toggle is supposed to prevent.
+        /// </summary>
+        private void AddTeamNameRows(UITK.VisualElement card, bool blue)
+        {
+            var c = _config;
+            string team = blue ? "BLUE" : "RED", side = blue ? "Left side. " : "Right side. ";
+
+            UITK.TextField abbreviation = null;
+            card.Add(MakeTextRow(team + " TEAM NAME", side + "Shown on the banners, the cards and the summaries",
+                blue ? c.blueTeamName : c.redTeamName, value =>
+            {
+                if (blue) c.blueTeamName = value;
+                else c.redTeamName = value;
+                abbreviation.textEdition.placeholder = AutomaticAbbreviationHint(value);
+                SaveAndRebuildScoreboard();
+            }));
+            card.Add(MakeTextRow(team + " TEAM ABBREVIATION", side + "Shown on the scorebug, exactly as you type it. "
+                + "Empty makes it from the name: the first letter of each word, or the first three letters of a "
+                + "single word. Classic Bar shows the whole name instead",
+                blue ? c.blueTeamAbbreviation : c.redTeamAbbreviation, value =>
+            {
+                if (blue) c.blueTeamAbbreviation = value;
+                else c.redTeamAbbreviation = value;
+                SaveAndRebuildScoreboard();
+            }, out abbreviation, AutomaticAbbreviationHint(blue ? c.blueTeamName : c.redTeamName)));
+        }
+
+        // The game draws a placeholder as white as typed text, so this one has to say what it is.
+        private string AutomaticAbbreviationHint(string teamName)
+        {
+            string made = (ActiveStyle.AutomaticAbbreviation(teamName) ?? "").Trim();
+            return made.Length > 0 ? "AUTO (" + made + ")" : "AUTO";
+        }
+
         private void BuildAdvancedTab(UITK.VisualElement container)
         {
             var c = _config;
 
             // ---- Team names ----
             var names = AddCfgSection(container, "Team names",
-                "Shown on the scorebug. The styles that show a three-letter abbreviation instead of "
-                + "the full name derive it from these, so they matter whichever style is on. Also "
-                + "pushed into ToasterReskinLoader for goal announcements, but only while SYNC TEAM "
-                + "COLORS AND NAMES is on under General.");
-
-            // Neither row calls SyncTeamNames directly any more. SaveAndRebuildScoreboard runs
-            // CreateCustomScoreboard, which pushes names to TRL from INSIDE the syncTeamColorsToTRL
-            // gate. Calling it straight from the row was both redundant and a bypass: editing a
-            // team name overwrote ToasterReskinLoader's names even with that toggle switched off,
-            // which is the one thing the toggle is supposed to prevent.
-            names.Add(MakeTextRow("BLUE TEAM NAME", "Left side", c.blueTeamName, value =>
+                "The name goes on the goal and win banners, the cards and the summaries. The "
+                + "abbreviation is what the scorebug itself shows, so a team can be SJS there and "
+                + "Sharks everywhere else. Leave it empty to have it made from the name. Ballpark and "
+                + "Glass also have a line for the name. ToasterReskinLoader gets the names too, but "
+                + "only while SYNC COLORS AND NAMES is on under General.");
+            AddTeamNameRows(names, true);
+            AddTeamNameRows(names, false);
+            names.Add(MakePickerRow("WIN BANNER WORDING",
+                "What the win banner says after the name. WIN! goes with a plural name: Sharks WIN! "
+                + "Shutout, overtime and shootout wins have their own wording.",
+                new List<string> { "WINS!", "WIN!" }, c.winBannerWording, value =>
             {
-                c.blueTeamName = value;
-                SaveAndRebuildScoreboard();
-            }));
-            names.Add(MakeTextRow("RED TEAM NAME", "Right side", c.redTeamName, value =>
-            {
-                c.redTeamName = value;
-                SaveAndRebuildScoreboard();
+                c.winBannerWording = value;
+                SaveAndApplyLight();
             }));
 
             // ---- Text ----

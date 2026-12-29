@@ -17,6 +17,9 @@ namespace CustomScoreboard.UI
         private const float Height = 26f;
         private const float TeamWidth = 90f;
 
+        /// <summary>As wide as a team's text can be and leave the line room for everything else.</summary>
+        private const float AbbrRoom = 48f;
+
         /// <summary>The plate is half-transparent before the opacity slider is applied: "minimal"
         /// is the point of the style, so it never reads as a solid block.</summary>
         private const float PlateAlpha = 0.55f;
@@ -124,14 +127,14 @@ namespace CustomScoreboard.UI
 
             Color dim = new Color(1f, 1f, 1f, 0.45f);
 
-            var blueAbbr = Text(Abbreviate(c.blueTeamName), 13, ctx.BlueTeamColor, ctx.Font);
+            var blueAbbr = Fit(Text(Abbreviation(c, true), 13, ctx.BlueTeamColor, ctx.Font), AbbrRoom);
             var blueScore = Text("0", 15, ctx.BlueTeamColor, ctx.Font);
             blueScore.style.marginLeft = 5;
             var dash = Text("-", 13, dim, ctx.Font);
             dash.style.marginLeft = 5;
             dash.style.marginRight = 5;
             var redScore = Text("0", 15, ctx.RedTeamColor, ctx.Font);
-            var redAbbr = Text(Abbreviate(c.redTeamName), 13, ctx.RedTeamColor, ctx.Font);
+            var redAbbr = Fit(Text(Abbreviation(c, false), 13, ctx.RedTeamColor, ctx.Font), AbbrRoom);
             redAbbr.style.marginLeft = 5;
 
             // An empty element, not a character. This was a "·" with flexGrow on it, which

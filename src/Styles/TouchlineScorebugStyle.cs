@@ -15,6 +15,9 @@ namespace CustomScoreboard.UI
     public sealed class TouchlineScorebugStyle : ScorebugStyle
     {
         private const float TabWidth = 300f;
+
+        /// <summary>As wide as a team's text can be and leave its half of the tab room for the score.</summary>
+        private const float AbbrRoom = 64f;
         private const float TabHeight = 34f;
         private const float ClockHeight = 22f;
         private const float ColorBarWidth = 10f;
@@ -131,7 +134,7 @@ namespace CustomScoreboard.UI
 
             var blueBar = Box(ColorBarWidth, TabHeight, Faded(ctx.BlueTeamColor, c));
             var blueCrest = Crest(ctx, parts, true);
-            var blueAbbr = Text(Abbreviate(c.blueTeamName), 14, Hex(c.periodTextColorHex, Color.white), ctx.Font, TextAnchor.MiddleLeft);
+            var blueAbbr = Fit(Text(Abbreviation(c, true), 14, Hex(c.periodTextColorHex, Color.white), ctx.Font, TextAnchor.MiddleLeft), AbbrRoom);
             blueAbbr.style.flexGrow = 1f;
             blueAbbr.style.marginLeft = 6;
             var blueScore = Text("0", 20, ctx.BlueTeamColor, ctx.Font);
@@ -143,7 +146,7 @@ namespace CustomScoreboard.UI
 
             var redScore = Text("0", 20, ctx.RedTeamColor, ctx.Font);
             redScore.style.minWidth = 26;
-            var redAbbr = Text(Abbreviate(c.redTeamName), 14, Hex(c.periodTextColorHex, Color.white), ctx.Font, TextAnchor.MiddleRight);
+            var redAbbr = Fit(Text(Abbreviation(c, false), 14, Hex(c.periodTextColorHex, Color.white), ctx.Font, TextAnchor.MiddleRight), AbbrRoom);
             redAbbr.style.flexGrow = 1f;
             redAbbr.style.marginRight = 6;
             var redCrest = Crest(ctx, parts, false);

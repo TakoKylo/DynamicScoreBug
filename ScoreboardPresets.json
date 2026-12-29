@@ -4,6 +4,7 @@
     {
       "presetName": "BLU",
       "teamName": "BLU",
+      "teamAbbreviation": "",
       "teamColorHex": "#00205b",
       "teamTextColorHex": "#FFFFFF",
       "borderColorHex": "#FFFFFF",
@@ -21,6 +22,7 @@
     {
       "presetName": "RED",
       "teamName": "RED",
+      "teamAbbreviation": "",
       "teamColorHex": "#ce1126",
       "teamTextColorHex": "#FFFFFF",
       "borderColorHex": "#FFFFFF",
@@ -38,6 +40,7 @@
     {
       "presetName": "BLU (NO LOGO)",
       "teamName": "BLU",
+      "teamAbbreviation": "",
       "teamColorHex": "#00205b",
       "teamTextColorHex": "#FFFFFF",
       "borderColorHex": "#FFFFFF",
@@ -55,6 +58,7 @@
     {
       "presetName": "RED (NO LOGO)",
       "teamName": "RED",
+      "teamAbbreviation": "",
       "teamColorHex": "#ce1126",
       "teamTextColorHex": "#FFFFFF",
       "borderColorHex": "#FFFFFF",

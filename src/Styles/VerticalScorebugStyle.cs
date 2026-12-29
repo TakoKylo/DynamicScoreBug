@@ -261,7 +261,7 @@ namespace CustomScoreboard.UI
                 block.Add(crest);
             }
 
-            var abbr = Row(Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 15, text, ctx.Font), NameRow);
+            var abbr = Row(Fit(Text(Abbreviation(c, blue), 15, text, ctx.Font), width - 12f), NameRow);
             block.Add(abbr);
 
             var score = Row(Text("0", 30, text, ctx.Font), ScoreRow);

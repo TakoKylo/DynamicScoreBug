@@ -176,6 +176,9 @@ namespace CustomScoreboard.UI
         /// <summary>Draws the sections into <c>ctx.Container</c> and reports what it made.</summary>
         public abstract void Build(ScorebugBuildContext ctx, ScorebugParts parts);
 
+        /// <summary>What this style writes for a team that has not been given an abbreviation.</summary>
+        public virtual string AutomaticAbbreviation(string teamName) { return Abbreviate(teamName); }
+
         /// <summary>
         /// How the style's own children are laid out inside scoreboardContainer. The default is
         /// the classic bar's: one row, children centred on it. A style built as stacked rows
@@ -715,6 +718,22 @@ namespace CustomScoreboard.UI
         }
 
         /// <summary>
+        /// What the scorebug writes for a team: the abbreviation typed for it, as it was typed, or
+        /// one made from its name when there is none.
+        /// </summary>
+        public static string Abbreviation(ScoreboardConfig c, bool blue)
+        {
+            string typed = TypedAbbreviation(c, blue);
+            return typed.Length > 0 ? typed : Abbreviate(blue ? c.blueTeamName : c.redTeamName);
+        }
+
+        /// <summary>The abbreviation typed for a team, or nothing when it is left to the name.</summary>
+        protected static string TypedAbbreviation(ScoreboardConfig c, bool blue)
+        {
+            return ((blue ? c.blueTeamAbbreviation : c.redTeamAbbreviation) ?? "").Trim();
+        }
+
+        /// <summary>
         /// A team's three-letter abbreviation, derived from its name. An empty name abbreviates
         /// to nothing at all, not to a placeholder: somebody who clears the name wants the space
         /// blank, and "---" is just a different thing to read there.
@@ -767,6 +786,32 @@ namespace CustomScoreboard.UI
             label.style.paddingBottom = 0f;
             label.style.paddingLeft = 0f;
             label.style.paddingRight = 0f;
+            return label;
+        }
+
+        /// <summary>
+        /// Brings a team's text down in size until it fits, since an abbreviation can be typed at
+        /// any length. <paramref name="room"/> is how wide it may be; without one it is the
+        /// label's own box with some air left at the ends, and that box must not take its width
+        /// from the text. Never below <paramref name="smallest"/>, where there is one.
+        /// </summary>
+        internal static Label Fit(Label label, float room = 0f, float smallest = 0f)
+        {
+            // Measured once, at the size it was built at: measuring again at a smaller one rounds
+            // differently and would never settle.
+            float full = 0f, needs = 0f;
+            label.style.whiteSpace = WhiteSpace.NoWrap;
+            label.RegisterCallback<GeometryChangedEvent>(evt =>
+            {
+                if (!(needs > 0f))
+                {
+                    full = label.resolvedStyle.fontSize;
+                    needs = label.MeasureTextSize(label.text, 0f, VisualElement.MeasureMode.Undefined,
+                        0f, VisualElement.MeasureMode.Undefined).x;
+                }
+                float has = room > 0f ? room : label.contentRect.width - 6f;
+                if (needs > 0f && has > 0f) label.style.fontSize = Mathf.Max(full * Mathf.Min(1f, has / needs), smallest);
+            });
             return label;
         }
 
@@ -849,12 +894,14 @@ namespace CustomScoreboard.UI
             return parts.TimeLabel;
         }
 
-        /// <summary>A team's abbreviation, score and shot count, reported to the parts.</summary>
-        protected static Label AbbrText(ScorebugBuildContext ctx, ScorebugParts parts, bool blue, int size)
+        /// <summary>
+        /// A team's abbreviation, score and shot count, reported to the parts. The abbreviation
+        /// is kept to <paramref name="room"/>, or to its own box - see <see cref="Fit"/>.
+        /// </summary>
+        protected static Label AbbrText(ScorebugBuildContext ctx, ScorebugParts parts, bool blue, int size, float room = 0f)
         {
-            var c = ctx.Config;
-            var label = Tighten(Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), size,
-                blue ? ctx.BlueTextColor : ctx.RedTextColor, ctx.Font));
+            var label = Fit(Tighten(Text(Abbreviation(ctx.Config, blue), size,
+                blue ? ctx.BlueTextColor : ctx.RedTextColor, ctx.Font)), room);
             if (blue) parts.BlueNameLabel = label;
             else parts.RedNameLabel = label;
             return label;

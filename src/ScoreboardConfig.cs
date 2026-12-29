@@ -214,6 +214,7 @@ namespace CustomScoreboard
         public string presetName = "BLU";
         public string packName = ""; // Workshop pack name, empty for built-in presets
         public string teamName = "BLU";
+        public string teamAbbreviation = ""; // What the scorebug writes instead of the name. Empty = made from the name.
         public string teamColorHex = "#00205b";
         public string teamTextColorHex = "#FFFFFF";
         public string borderColorHex = "#FFFFFF";
@@ -640,10 +641,19 @@ namespace CustomScoreboard
         public string blueMinimapNumberColorHex = "";
         public string redMinimapNumberColorHex = "";
 
-        // Team names. Short enough to abbreviate to themselves, so the bar reads the same on the
-        // classic layout, which writes them in full, and on the seven that write three letters.
+        // Team names, for the banners, the cards and the summaries. Short enough to abbreviate to
+        // themselves, so the bar reads the same on the classic layout, which writes them in full,
+        // and on the styles that write three letters.
         public string blueTeamName = "BLU";
         public string redTeamName = "RED";
+
+        // What the scorebug writes for each team, so one can be SJS there and Sharks on the
+        // banners. Empty is made from the name - see UI.ScorebugStyle.Abbreviation.
+        public string blueTeamAbbreviation = "";
+        public string redTeamAbbreviation = "";
+
+        // What the win banner says after the winner's name. WIN! goes with a plural one: Sharks WIN!
+        public string winBannerWording = "WINS!";
 
         // The font every piece of scorebug text is drawn in, by the name the OS knows it by.
         // Empty is the game's own UI font, which is what the mod drew in before there was a
@@ -1063,6 +1073,7 @@ namespace CustomScoreboard
             {
                 presetName = presetName,
                 teamName = blueTeamName,
+                teamAbbreviation = blueTeamAbbreviation,
                 teamColorHex = blueTeamColorHex,
                 teamTextColorHex = blueTeamTextColorHex,
                 borderColorHex = blueBorderColorHex,
@@ -1084,6 +1095,7 @@ namespace CustomScoreboard
             {
                 presetName = presetName,
                 teamName = redTeamName,
+                teamAbbreviation = redTeamAbbreviation,
                 teamColorHex = redTeamColorHex,
                 teamTextColorHex = redTeamTextColorHex,
                 borderColorHex = redBorderColorHex,
@@ -1104,6 +1116,7 @@ namespace CustomScoreboard
         {
             if (preset == null) return;
             blueTeamName = preset.teamName;
+            blueTeamAbbreviation = preset.teamAbbreviation;
             blueTeamColorHex = preset.teamColorHex;
             blueTeamTextColorHex = preset.teamTextColorHex;
             blueBorderColorHex = preset.borderColorHex;
@@ -1123,6 +1136,7 @@ namespace CustomScoreboard
         {
             if (preset == null) return;
             redTeamName = preset.teamName;
+            redTeamAbbreviation = preset.teamAbbreviation;
             redTeamColorHex = preset.teamColorHex;
             redTeamTextColorHex = preset.teamTextColorHex;
             redBorderColorHex = preset.borderColorHex;

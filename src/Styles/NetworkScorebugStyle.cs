@@ -144,6 +144,7 @@ namespace CustomScoreboard.UI
 
             var abbr = AbbrText(ctx, parts, blue, 18);
             abbr.style.flexGrow = 1f;
+            abbr.style.flexBasis = 0f; // the room that is left, whatever the text: see Fit
             abbr.style.unityTextAlign = TextAnchor.MiddleLeft;
             abbr.style.marginLeft = 8f;
             row.Add(abbr);

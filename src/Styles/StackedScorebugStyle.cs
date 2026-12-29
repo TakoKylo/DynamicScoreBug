@@ -333,8 +333,9 @@ namespace CustomScoreboard.UI
             logoChip.style.marginLeft = 4;
             row.Add(logoChip);
 
-            var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 16, text, ctx.Font, TextAnchor.MiddleLeft);
+            var abbr = Fit(Text(Abbreviation(c, blue), 16, text, ctx.Font, TextAnchor.MiddleLeft));
             abbr.style.flexGrow = 1f;
+            abbr.style.flexBasis = 0f; // the room that is left, whatever the text: see Fit
             // With no crest in front of it the abbreviation starts the row, so it takes the same
             // 8 pixels of air the score has at the other end.
             abbr.style.marginLeft = HasCrests(c) ? 6 : 8;

@@ -593,10 +593,10 @@ namespace CustomScoreboard.UI
 
         private string DetailOf(RulesetCall call, bool names)
         {
-            string team = call.Team == PlayerTeam.None ? "" : GetTeamName(call.Team).Trim().ToUpperInvariant();
-            if (call.Number < 0) return team;
+            bool noTeam = call.Team == PlayerTeam.None;
+            if (call.Number < 0) return noTeam ? "" : GetTeamName(call.Team).Trim().ToUpperInvariant();
 
-            string text = ScorebugStyle.Abbreviate(team);
+            string text = noTeam ? "" : ScorebugStyle.Abbreviation(config, call.Team == PlayerTeam.Blue).ToUpperInvariant();
             if (text.Length > 0) text += " ";
             text += "#" + call.Number;
             if (names) text += " " + (call.Name ?? "").ToUpperInvariant();

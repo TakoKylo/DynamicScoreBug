@@ -243,6 +243,9 @@ namespace CustomScoreboard.UI
                 var preset = new TeamPreset();
                 preset.presetName = ParseStringValue(objJson, "presetName", "Preset");
                 preset.teamName = ParseStringValue(objJson, "teamName", "TEAM");
+                // Empty is valid, and is what a file from before there was one gives: the
+                // scorebug makes one from the name.
+                preset.teamAbbreviation = ParseStringValue(objJson, "teamAbbreviation", "");
                 preset.teamColorHex = ParseStringValue(objJson, "teamColorHex", "#2E59C1");
                 preset.teamTextColorHex = ParseStringValue(objJson, "teamTextColorHex", "#FFFFFF");
                 preset.borderColorHex = ParseStringValue(objJson, "borderColorHex", "#1E3A8A");
@@ -577,6 +580,7 @@ namespace CustomScoreboard.UI
                     sb.AppendLine("    {");
                     sb.AppendLine("      \"presetName\": " + Q(p.presetName ?? "Preset") + ",");
                     sb.AppendLine("      \"teamName\": " + Q(p.teamName ?? "TEAM") + ",");
+                    sb.AppendLine("      \"teamAbbreviation\": " + Q(p.teamAbbreviation) + ",");
                     sb.AppendLine("      \"teamColorHex\": " + Q(p.teamColorHex ?? "#2E59C1") + ",");
                     sb.AppendLine("      \"teamTextColorHex\": " + Q(p.teamTextColorHex ?? "#FFFFFF") + ",");
                     sb.AppendLine("      \"borderColorHex\": " + Q(p.borderColorHex ?? "#1E3A8A") + ",");

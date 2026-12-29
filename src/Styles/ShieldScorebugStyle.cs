@@ -276,7 +276,7 @@ namespace CustomScoreboard.UI
             Border(column, c, TeamEdge(c, blue));
             MaybeGradient(column, c, blue);
 
-            column.Add(Row(AbbrText(ctx, parts, blue, 24), NameRow));
+            column.Add(Row(AbbrText(ctx, parts, blue, 24, width - 12f), NameRow));
             if (HasCrests(c))
             {
                 var crest = Box(width, CrestRow, Color.clear);

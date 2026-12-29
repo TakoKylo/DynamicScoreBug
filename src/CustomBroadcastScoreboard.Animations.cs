@@ -32,14 +32,22 @@ namespace CustomScoreboard.UI
         }
 
         /// <summary>
-        /// Writes a banner's line. On a style that stacks its banners the words go one under
-        /// another, short ones sharing a line, in the biggest type the longest line has room for.
+        /// Writes a banner: a team, and what it did. A long name brings the type down, or puts the
+        /// two on a line each where the bug is tall enough for that to leave them a good deal
+        /// bigger. On a style that stacks its banners the words go one under another, short ones
+        /// sharing a line, in the biggest type the longest line has room for.
         /// </summary>
-        private void SetBannerText(Label label, string text)
+        private void SetBannerText(Label label, string team, string what)
         {
+            string text = (team + " " + what).Trim();
             if (!Metrics.OverlayStacked)
             {
-                label.text = text;
+                string split = team + "\n" + what;
+                float oneLine = BannerTypeSize(label, text, false);
+                float twoLines = team.Length > 0 ? BannerTypeSize(label, split, true) : 0f;
+                bool stack = twoLines > oneLine * 1.25f;
+                label.style.fontSize = stack ? twoLines : oneLine;
+                label.text = stack ? split : text;
                 return;
             }
 
@@ -61,6 +69,23 @@ namespace CustomScoreboard.UI
             float size = Mathf.Min(across, down) * MemeText.Size(config);
             label.style.fontSize = Mathf.Clamp(Mathf.RoundToInt(size), 10, 64);
             label.text = string.Join("\n", lines);
+        }
+
+        /// <summary>
+        /// The biggest type, up to the style's own size, that a banner's text fits across the bug
+        /// in at the top of its 1.3x pulse, with a little to spare for ends that are round or
+        /// slanted. Two lines have to fit down it as well; one line has always filled the bug.
+        /// </summary>
+        private float BannerTypeSize(Label label, string text, bool twoLines)
+        {
+            float size = Metrics.OverlayFontSize * MemeText.Size(config);
+            float drawn = label.resolvedStyle.fontSize;
+            Vector2 needs = label.MeasureTextSize(text, 0f, VisualElement.MeasureMode.Undefined,
+                0f, VisualElement.MeasureMode.Undefined);
+            if (!(needs.x > 0f) || !(needs.y > 0f) || !(drawn > 0f)) return size; // no font on it yet
+
+            size = Mathf.Min(size, Metrics.OverlayTextLength * 0.95f / (needs.x / drawn * 1.3f));
+            return twoLines ? Mathf.Min(size, Metrics.OverlayTextThickness * 0.9f / (needs.y / drawn)) : size;
         }
 
         /// <summary>
@@ -185,14 +210,7 @@ namespace CustomScoreboard.UI
             winOverlayLabel.style.color = textColor;
             
             // Set text based on custom suffix or shutout/normal win
-            if (customSuffix != null)
-            {
-                SetBannerText(winOverlayLabel, $"{teamName}{customSuffix}");
-            }
-            else
-            {
-                SetBannerText(winOverlayLabel, isShutout ? $"{teamName} SHUTOUT WIN!" : $"{teamName} WINS!");
-            }
+            SetBannerText(winOverlayLabel, teamName, customSuffix ?? (isShutout ? "SHUTOUT WIN!" : config.winBannerWording));
             
             // Start with width 0 for wipe effect (overlay stays in place).
             // Reset translate in case a previous animation was killed mid-flight.
@@ -377,8 +395,7 @@ namespace CustomScoreboard.UI
             
             // Get team name from config and trim spaces for centered display
             string teamName = GetTeamName(team).Trim();
-            SetBannerText(goalOverlayLabel,
-                isHatTrick ? $"{teamName} HAT TRICK!" : $"{teamName} {MemeText.GoalWord(config)}");
+            SetBannerText(goalOverlayLabel, teamName, isHatTrick ? "HAT TRICK!" : MemeText.GoalWord(config));
             
             // Set text color from config
             Color textColor = GetTeamTextColor(team);
@@ -468,7 +485,7 @@ namespace CustomScoreboard.UI
             try
             {
                 // OT wins - shorter hold duration (temporary=true)
-                ShowWinAnimation(team, false, " OT WIN", true);
+                ShowWinAnimation(team, false, "OT WIN", true);
                 onComplete?.Invoke();
             }
             catch (Exception ex)
@@ -481,7 +498,7 @@ namespace CustomScoreboard.UI
         private void ShowShootoutWinAnimation(PlayerTeam team)
         {
             // SO wins - shorter hold duration (temporary=true)
-            ShowWinAnimation(team, false, " SO WIN", true);
+            ShowWinAnimation(team, false, "SO WIN", true);
         }
     }
 }

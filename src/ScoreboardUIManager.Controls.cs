@@ -107,14 +107,21 @@ namespace CustomScoreboard.UI
         private UITK.VisualElement MakeTextRow(string title, string description, string value, Action<string> onCommit,
             bool enabled = true)
         {
-            string last = value ?? "";
             UITK.TextField field;
+            return MakeTextRow(title, description, value, onCommit, out field, null, enabled);
+        }
+
+        /// <summary>The same row with something to show while it is empty, handing back the field.</summary>
+        private UITK.VisualElement MakeTextRow(string title, string description, string value, Action<string> onCommit,
+            out UITK.TextField field, string placeholder, bool enabled = true)
+        {
+            string last = value ?? "";
             var row = GameUI.TextFieldInput(title, last, v =>
             {
                 if (v == last) return;
                 last = v;
                 if (onCommit != null) onCommit(v);
-            }, out field, null, true);
+            }, out field, placeholder, true);
             GameUI.AddInfoTip(row, description);
             MarkSearchable(row, title, description);
             if (!enabled) row.SetEnabled(false);

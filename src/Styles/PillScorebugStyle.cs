@@ -211,8 +211,9 @@ namespace CustomScoreboard.UI
 
             var logoChip = CrestChip(ctx, parts, blue);
 
-            var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 16, text, ctx.Font);
+            var abbr = Fit(Text(Abbreviation(c, blue), 16, text, ctx.Font));
             abbr.style.flexGrow = 1f;
+            abbr.style.flexBasis = 0f; // the room that is left, whatever the text: see Fit
 
             Label shotLabel;
             var shots = ShotsChip(text, ctx.Font, out shotLabel, 10, 6);

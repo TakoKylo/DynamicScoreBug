@@ -178,7 +178,7 @@ namespace CustomScoreboard.UI
                 block.Add(crest);
             }
 
-            block.Add(Row(AbbrText(ctx, parts, blue, 18), 22f));
+            block.Add(Row(AbbrText(ctx, parts, blue, 18, TeamWidth - 14f), 22f));
             block.Add(Row(ScoreText(ctx, parts, blue, 32), 34f));
 
             // An underline in the team's own text colour, so it shows on any fill the name does.

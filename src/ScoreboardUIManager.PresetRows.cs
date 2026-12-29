@@ -99,7 +99,7 @@ namespace CustomScoreboard.UI
                     if (index >= _presetsConfig.teamPresets.Count) return;
                     if (v == _presetsConfig.teamPresets[index].presetName) return;
                     _presetsConfig.teamPresets[index].presetName = v;
-                    if (row != null) row.userData = v + " " + preset.teamName;
+                    if (row != null) row.userData = v + " " + preset.teamName + " " + preset.teamAbbreviation;
                     SavePresetsConfig(_presetsConfig);
                 }, out nameField, null, true, "boxed", "full");
                 nameHolder.style.flexGrow = 1;
@@ -140,7 +140,7 @@ namespace CustomScoreboard.UI
             cells.Add(actions);
 
             row = GameUI.AddRow(table, cells.ToArray());
-            MarkSearchable(row, preset.presetName, preset.teamName, preset.packName);
+            MarkSearchable(row, preset.presetName, preset.teamName, preset.teamAbbreviation, preset.packName);
         }
 
         /// <summary>

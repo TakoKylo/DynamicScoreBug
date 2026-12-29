@@ -123,6 +123,15 @@ namespace CustomScoreboard.UI
             if (!flipped) BuildTimeSection(ctx, parts, false);
         }
 
+        /// <summary>The whole name, which this style has the room for and has always written.</summary>
+        public override string AutomaticAbbreviation(string teamName) { return teamName; }
+
+        private static string TeamText(ScoreboardConfig c, bool blue)
+        {
+            string typed = TypedAbbreviation(c, blue);
+            return typed.Length > 0 ? typed : blue ? c.blueTeamName : c.redTeamName;
+        }
+
         private static void BuildBlueSection(ScorebugBuildContext ctx, ScorebugParts parts)
         {
             var c = ctx.Config;
@@ -165,8 +174,9 @@ namespace CustomScoreboard.UI
             blueNameContainer.style.position = Position.Relative;
             blueNameContainer.style.justifyContent = Justify.Center;
             blueNameContainer.style.flexGrow = 1f;
+            blueNameContainer.style.flexBasis = 0f; // the room that is left, whatever the text: see Fit
 
-            var blueNameLabel = new Label(c.blueTeamName);
+            var blueNameLabel = Fit(new Label(TeamText(c, true)));
             blueNameLabel.style.fontSize = 20;
             blueNameLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
             blueNameLabel.style.color = blueTextColor;
@@ -270,8 +280,9 @@ namespace CustomScoreboard.UI
             redNameContainer.style.position = Position.Relative;
             redNameContainer.style.justifyContent = Justify.Center;
             redNameContainer.style.flexGrow = 1f;
+            redNameContainer.style.flexBasis = 0f;
 
-            var redNameLabel = new Label(c.redTeamName);
+            var redNameLabel = Fit(new Label(TeamText(c, false)));
             redNameLabel.style.fontSize = 20;
             redNameLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
             redNameLabel.style.color = redTextColor;

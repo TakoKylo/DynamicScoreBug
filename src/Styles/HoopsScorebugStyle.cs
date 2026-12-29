@@ -243,7 +243,7 @@ namespace CustomScoreboard.UI
             AddTeamLogo(logoChip, ctx, parts, blue);
             block.Add(logoChip);
 
-            var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 24, text, ctx.Font);
+            var abbr = Fit(Text(Abbreviation(c, blue), 24, text, ctx.Font), AbbrWidth - 16f);
             abbr.style.position = Position.Relative;
             block.Add(abbr);
 

@@ -209,8 +209,9 @@ namespace CustomScoreboard.UI
 
             var logoChip = CrestChip(ctx, parts, blue);
 
-            var abbr = Text(Abbreviate(blue ? c.blueTeamName : c.redTeamName), 15, text, ctx.Font);
+            var abbr = Fit(Text(Abbreviation(c, blue), 15, text, ctx.Font));
             abbr.style.flexGrow = 1f;
+            abbr.style.flexBasis = 0f; // the room that is left, whatever the text: see Fit
 
             var score = Text("0", 24, text, ctx.Font);
             score.style.paddingLeft = 4;
